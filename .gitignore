@@ -1,0 +1,58 @@
+# ============================================================
+# 哆啦校圈舆情监测系统 — Git 忽略规则
+# ============================================================
+
+# ── Python ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.venv/
+venv/
+
+# ── 环境配置 (包含敏感信息) ──
+.env
+*.env.local
+*.env.production
+
+# ── 爬取数据 (不提交实际数据) ──
+backend/reports/
+backend/static/images/
+*.db
+*.sqlite
+
+# ── IDE / 编辑器 ──
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ── Node.js ──
+frontend/node_modules/
+frontend/dist/
+
+# ── 抓包文件 (HAR 含隐私数据) ──
+package/
+
+# ── 小程序反编译产物 ──
+wx9ddd73d26fdbacba/
+
+# ── 临时文件 ──
+*.log
+*.tmp
+/tmp/
+temp/
+
+# ── Claude / AI 工具配置 ──
+.claude/
+CLAUDE.md
+
+# ── 其他 ──
+duola_crawler.py
+REVERSE_ENGINEERING.md
+test_*.py

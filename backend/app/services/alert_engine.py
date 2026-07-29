@@ -1,0 +1,275 @@
+"""
+告警引擎 — 评估帖子风险，生成告警，触发邮件通知。
+结合关键词匹配和 LLM 分类结果。
+Author: Rahab
+"""
+
+import logging
+import re
+from datetime import datetime, timedelta
+from typing import Optional
+
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models.post import Post
+from app.models.alert import AlertRule, Alert
+from app.utils.keywords import RISK_KEYWORD_MAP
+from app.services.email import send_email, build_alert_email_html
+
+logger = logging.getLogger(__name__)
+
+SEVERITY_LABELS = {
+    "critical": "严重",
+    "high": "高",
+    "medium": "中",
+    "low": "低",
+}
+
+
+async def evaluate_post_risk(
+    db: AsyncSession,
+    post: Post,
+    rules: Optional[list[AlertRule]] = None,
+) -> list[Alert]:
+    """
+    对单条帖子评估所有告警规则。
+    返回触发的新告警列表。
+    """
+    if rules is None:
+        r = await db.execute(
+            select(AlertRule).where(AlertRule.is_enabled == True)
+        )
+        rules = list(r.scalars().all())
+
+    triggered = []
+    content = post.name or ""
+
+    for rule in rules:
+        # 冷却检查
+        if rule.cooldown_minutes > 0:
+            recent = await db.execute(
+                select(func.count(Alert.id)).where(
+                    Alert.rule_id == rule.id,
+                    Alert.triggered_at >= datetime.now() - timedelta(minutes=rule.cooldown_minutes),
+                )
+            )
+            if recent.scalar() > 0:
+                continue
+
+        # 根据规则类型评估
+        if rule.rule_type == "keyword":
+            alert = _evaluate_keyword_rule(rule, post, content)
+        elif rule.rule_type == "llm_classified":
+            alert = _evaluate_llm_rule(rule, post)
+        else:
+            continue  # 其他规则类型暂未实现
+
+        if alert:
+            # 去重: 同帖同规则不重复告警
+            existing = await db.execute(
+                select(func.count(Alert.id)).where(
+                    Alert.rule_id == rule.id,
+                    Alert.post_id == post.id,
+                )
+            )
+            if existing.scalar() > 0:
+                continue
+
+            db.add(alert)
+            triggered.append(alert)
+
+    if triggered:
+        await db.commit()
+
+    return triggered
+
+
+def _evaluate_keyword_rule(
+    rule: AlertRule,
+    post: Post,
+    content: str,
+) -> Optional[Alert]:
+    """关键词规则: 正文命中关键词列表中的任意一个即触发。"""
+    config = rule.config or {}
+    keywords = config.get("keywords", [])
+    match_mode = config.get("match_mode", "any")
+    search_in = config.get("search_in", ["title", "body"])
+
+    matched = []
+    for kw in keywords:
+        if kw.lower() in content.lower():
+            matched.append(kw)
+
+    if not matched:
+        return None
+
+    if match_mode == "all" and len(matched) < len(keywords):
+        return None
+
+    return Alert(
+        rule_id=rule.id,
+        post_id=post.id,
+        title=f"[关键词告警] 命中: {', '.join(matched[:5])}",
+        description=f"帖子包含敏感关键词: {', '.join(matched)}。\n"
+                    f"帖子内容预览: {content[:200]}",
+        severity=rule.severity,
+        status="new",
+        triggered_at=datetime.now(),
+    )
+
+
+def _evaluate_llm_rule(
+    rule: AlertRule,
+    post: Post,
+) -> Optional[Alert]:
+    """LLM 分类规则: LLM 风险分类结果命中指定类别。"""
+    config = rule.config or {}
+    target_categories = config.get("categories", [])
+    min_confidence = config.get("min_confidence", 0.7)
+
+    risk_categories = post.risk_categories or []
+    if not risk_categories or "normal" in risk_categories:
+        return None
+
+    matched = [c for c in risk_categories if c in target_categories]
+    if not matched:
+        return None
+
+    return Alert(
+        rule_id=rule.id,
+        post_id=post.id,
+        title=f"[LLM风险告警] 类别: {', '.join(matched)}",
+        description=f"LLM 判定风险类别: {', '.join(matched)}。\n"
+                    f"风险摘要: {post.risk_summary}\n"
+                    f"置信度: {post.sentiment_score}",
+        severity=rule.severity,
+        status="new",
+        triggered_at=datetime.now(),
+    )
+
+
+async def send_alert_emails(
+    db: AsyncSession,
+    alerts: list[Alert],
+    fallback_email: str = "",
+) -> int:
+    """
+    为告警列表发送邮件通知。
+    仅发送给系统中已填写邮箱的用户。
+    返回成功发送的邮件数。
+    """
+    from app.models.user import User
+
+    # 查所有填写了邮箱的用户
+    r = await db.execute(
+        select(User).where(User.email.isnot(None), User.email != "", User.is_active == True)
+    )
+    email_users = r.scalars().all()
+    recipients = [u.email for u in email_users if u.email]
+
+    if not recipients and fallback_email:
+        recipients = [fallback_email]
+
+    if not recipients:
+        return 0
+
+    sent = 0
+    for alert in alerts:
+        if alert.severity not in ("critical", "high"):
+            continue
+
+        post = None
+        if alert.post_id:
+            post = await db.get(Post, alert.post_id)
+        post_content = post.name[:500] if post and post.name else "(帖子已删除)"
+        post_nickname = post.nickname if post else "未知"
+        post_time = post.createtime.strftime("%Y-%m-%d %H:%M") if post and post.createtime else "未知"
+
+        html = build_alert_email_html(
+            alert_title=alert.title,
+            severity=alert.severity,
+            severity_label=SEVERITY_LABELS.get(alert.severity, "未知"),
+            post_content=post_content,
+            post_nickname=post_nickname,
+            post_time=post_time,
+            post_id=alert.post_id or 0,
+            reason=alert.description or "",
+        )
+
+        for recipient in recipients:
+            success = await send_email(
+                to_email=recipient,
+                subject=f"[{SEVERITY_LABELS.get(alert.severity, '')}] {alert.title}",
+                body_html=html,
+            )
+            if success:
+                alert.email_sent = True
+                alert.email_sent_at = datetime.now()
+                sent += 1
+
+    if sent > 0:
+        await db.commit()
+
+    return sent
+
+async def seed_default_rules(db: AsyncSession):
+    """数据库首次启动时预置默认告警规则。"""
+    existing = await db.execute(select(func.count(AlertRule.id)))
+    if existing.scalar() > 0:
+        return
+
+    default_rules = [
+        AlertRule(
+            name="紧急安全关键词",
+            description="命中人身安全相关关键词",
+            rule_type="keyword",
+            severity="critical",
+            config={
+                "keywords": RISK_KEYWORD_MAP["critical"],
+                "match_mode": "any",
+                "search_in": ["title", "body"],
+            },
+            cooldown_minutes=30,
+        ),
+        AlertRule(
+            name="学院投诉与声誉风险",
+            description="命中学院投诉、声誉相关关键词",
+            rule_type="keyword",
+            severity="high",
+            config={
+                "keywords": RISK_KEYWORD_MAP["high"],
+                "match_mode": "any",
+                "search_in": ["title", "body"],
+            },
+            cooldown_minutes=60,
+        ),
+        AlertRule(
+            name="LLM-严重风险分类",
+            description="LLM 判定为 critical 级别的风险",
+            rule_type="llm_classified",
+            severity="critical",
+            config={
+                "categories": ["safety", "mental_health"],
+                "min_confidence": 0.8,
+            },
+            cooldown_minutes=30,
+        ),
+        AlertRule(
+            name="LLM-学院声誉风险",
+            description="LLM 判定为学院投诉、声誉相关",
+            rule_type="llm_classified",
+            severity="high",
+            config={
+                "categories": ["school_complaint", "reputation"],
+                "min_confidence": 0.7,
+            },
+            cooldown_minutes=60,
+        ),
+    ]
+
+    for rule in default_rules:
+        db.add(rule)
+    await db.commit()
+    logger.info(f"已预置 {len(default_rules)} 条默认告警规则")
