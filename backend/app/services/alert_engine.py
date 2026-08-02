@@ -34,7 +34,7 @@ async def evaluate_post_risk(
     rules: Optional[list[AlertRule]] = None,
 ) -> list[Alert]:
     """
-    对单条帖子评估所有告警规则。
+    对单条帖子评估所有告警规则 (含全局规则和用户自定义规则)。
     返回触发的新告警列表。
     """
     if rules is None:
@@ -46,8 +46,8 @@ async def evaluate_post_risk(
     triggered = []
     content = post.name or ""
 
+    # ── 全局规则评估 ──
     for rule in rules:
-        # 冷却检查
         if rule.cooldown_minutes > 0:
             recent = await db.execute(
                 select(func.count(Alert.id)).where(
@@ -58,27 +58,27 @@ async def evaluate_post_risk(
             if recent.scalar() > 0:
                 continue
 
-        # 根据规则类型评估
         if rule.rule_type == "keyword":
             alert = _evaluate_keyword_rule(rule, post, content)
         elif rule.rule_type == "llm_classified":
             alert = _evaluate_llm_rule(rule, post)
         else:
-            continue  # 其他规则类型暂未实现
+            continue
 
         if alert:
-            # 去重: 同帖同规则不重复告警
             existing = await db.execute(
                 select(func.count(Alert.id)).where(
-                    Alert.rule_id == rule.id,
-                    Alert.post_id == post.id,
+                    Alert.rule_id == rule.id, Alert.post_id == post.id,
                 )
             )
             if existing.scalar() > 0:
                 continue
-
             db.add(alert)
             triggered.append(alert)
+
+    # ── 用户自定义规则评估 ──
+    user_alerts = await _evaluate_user_rules(db, post)
+    triggered.extend(user_alerts)
 
     if triggered:
         await db.commit()
@@ -213,6 +213,76 @@ async def send_alert_emails(
         await db.commit()
 
     return sent
+
+
+# ============================================================
+# 用户自定义规则
+# ============================================================
+
+async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
+    """评估用户自定义规则: 关键词 + AI 风险分类双重检测。"""
+    from app.models.monitor import UserMonitorRule, RuleMatchRecord
+
+    r = await db.execute(
+        select(UserMonitorRule).where(UserMonitorRule.is_enabled == True)
+    )
+    user_rules = r.scalars().all()
+    if not user_rules:
+        return []
+
+    triggered = []
+    content = post.name or ""
+
+    for rule in user_rules:
+        match_keywords = []
+        ai_match = False
+
+        if rule.keywords:
+            for kw in rule.keywords:
+                if kw.lower() in content.lower():
+                    match_keywords.append(kw)
+
+        if rule.semantic_rule and post.risk_categories:
+            risk_cats = [c.lower() for c in post.risk_categories if c != "normal"]
+            summary_words = (post.risk_summary or "").lower().split()
+            for cat in risk_cats:
+                if cat in rule.semantic_rule.lower() or any(
+                    kw in rule.semantic_rule.lower() for kw in summary_words
+                ):
+                    ai_match = True
+                    break
+
+        if not match_keywords and not ai_match:
+            continue
+
+        reason_parts = []
+        if match_keywords:
+            reason_parts.append(f"命中关键词: {', '.join(match_keywords)}")
+        if ai_match:
+            reason_parts.append(f"AI风险匹配: {post.risk_summary}")
+
+        alert = Alert(
+            rule_id=None,
+            post_id=post.id,
+            title=f"[自定义规则] {rule.name}",
+            description=f"触发用户「{rule.name}」监测规则\n{'；'.join(reason_parts)}\n内容: {content[:200]}",
+            severity=rule.severity,
+            status="new",
+            triggered_at=datetime.now(),
+        )
+        db.add(alert)
+        triggered.append(alert)
+
+        match_record = RuleMatchRecord(
+            rule_id=rule.id,
+            post_id=post.id,
+            matched_keywords=match_keywords or None,
+            ai_judgment={"risk_level": post.risk_level, "summary": post.risk_summary} if ai_match else None,
+        )
+        db.add(match_record)
+
+    return triggered
+
 
 async def seed_default_rules(db: AsyncSession):
     """数据库首次启动时预置默认告警规则。"""

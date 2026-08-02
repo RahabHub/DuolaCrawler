@@ -10,7 +10,7 @@ import { ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography
 import {
   DashboardOutlined, UnorderedListOutlined, RobotOutlined,
   AlertOutlined, MenuFoldOutlined, MenuUnfoldOutlined, LogoutOutlined,
-  UserOutlined, SettingOutlined, FileTextOutlined,
+  UserOutlined, SettingOutlined, FileTextOutlined, SearchOutlined, BellOutlined,
 } from "@ant-design/icons";
 import zhCN from "antd/locale/zh_CN";
 import DashboardPage from "./pages/DashboardPage";
@@ -20,6 +20,8 @@ import AgentChatPage from "./pages/AgentChatPage";
 import AlertCenterPage from "./pages/AlertCenterPage";
 import SettingsPage from "./pages/SettingsPage";
 import ReportsPage from "./pages/ReportsPage";
+import SearchPage from "./pages/SearchPage";
+import RulesPage from "./pages/RulesPage";
 import LoginPage from "./pages/LoginPage";
 import PageLoading from "./components/PageLoading";
 import { isLoggedIn, clearToken, fetchMe } from "./api/client";
@@ -69,6 +71,8 @@ function AppLayout() {
     { key: "/alerts", icon: <AlertOutlined />, label: <NavLink to="/alerts">告警中心</NavLink> },
     { key: "/settings", icon: <SettingOutlined />, label: <NavLink to="/settings">设置</NavLink> },
     { key: "/reports", icon: <FileTextOutlined />, label: <NavLink to="/reports">报告</NavLink> },
+    { key: "/search", icon: <SearchOutlined />, label: <NavLink to="/search">搜索</NavLink> },
+    { key: "/rules", icon: <BellOutlined />, label: <NavLink to="/rules">规则</NavLink> },
   ];
 
   const selectedKey = "/" + location.pathname.split("/")[1];
@@ -133,6 +137,8 @@ function AppLayout() {
             <Route path="/alerts" element={<AlertCenterPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/search" element={<SearchPage />} />
+            <Route path="/rules" element={<RulesPage />} />
           </Routes>
           </Suspense>
         </Content>

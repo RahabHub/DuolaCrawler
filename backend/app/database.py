@@ -45,6 +45,7 @@ async def init_db():
     import app.models.system  # noqa: F401
     import app.models.user  # noqa: F401
     import app.models.audit  # noqa: F401
+    import app.models.monitor  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

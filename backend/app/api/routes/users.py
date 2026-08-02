@@ -190,22 +190,22 @@ async def get_audit_logs(
 # ============================================================
 
 async def seed_admin(db: AsyncSession):
-    """首次启动时创建默认管理员 token。"""
+    """启动时确保存在管理员，并打印当前所有管理员 token。"""
     r = await db.execute(select(func.count(User.id)))
-    if r.scalar() > 0:
-        return
+    if r.scalar() == 0:
+        admin_token = uuid.uuid4().hex
+        admin = User(
+            token=admin_token, nickname="管理员", role="admin",
+            email="330607200@qq.com",
+        )
+        db.add(admin)
+        await db.commit()
 
-    admin_token = uuid.uuid4().hex
-    admin = User(
-        token=admin_token,
-        nickname="管理员",
-        role="admin",
-        email="330607200@qq.com",
+    r = await db.execute(
+        select(User).where(User.role == "admin", User.is_active == True)
     )
-    db.add(admin)
-    await db.commit()
+    admins = r.scalars().all()
     print(f"\n{'='*60}")
-    print(f"  默认管理员已创建")
-    print(f"  登录 Token: {admin_token}")
-    print(f"  请妥善保管此 Token，用于管理后台")
+    for a in admins:
+        print(f"  管理员: {a.nickname or '未命名'}  |  Token: {a.token}")
     print(f"{'='*60}\n")

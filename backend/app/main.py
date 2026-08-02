@@ -224,6 +224,8 @@ from app.api.routes.alerts import router as alerts_router  # noqa: E402
 from app.api.routes.agent import router as agent_router  # noqa: E402
 from app.api.routes.reports import router as reports_router  # noqa: E402
 from app.api.routes.users import router as users_router, seed_admin  # noqa: E402
+from app.api.routes.search import router as search_router  # noqa: E402
+from app.api.routes.rules import router as rules_router  # noqa: E402
 
 app.include_router(posts_router)
 app.include_router(dashboard_router)
@@ -231,6 +233,8 @@ app.include_router(alerts_router)
 app.include_router(agent_router)
 app.include_router(reports_router)
 app.include_router(users_router)
+app.include_router(search_router)
+app.include_router(rules_router)
 
 
 @app.get("/api/health")

@@ -166,3 +166,45 @@ export function generateReport(reportType: string) {
     `/api/v1/reports/generate?report_type=${reportType}`, { method: "POST" }
   );
 }
+
+// ============ 高级搜索 ============
+
+export function advancedSearch(params: Record<string, string | number | boolean>) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  }
+  return request<any>(`/api/v1/search/advanced?${qs}`, { method: "POST" });
+}
+export function aiSearch(query: string, page = 1) {
+  return request<any>(`/api/v1/search/ai?query=${encodeURIComponent(query)}&page=${page}`, { method: "POST" });
+}
+
+// ============ 用户规则 ============
+
+export interface MonitorRule {
+  id: number; name: string; description: string | null;
+  keywords: string[] | null; semantic_rule: string | null;
+  severity: string; is_enabled: boolean;
+  created_at: string; updated_at: string;
+}
+export function fetchMyRules() {
+  return request<MonitorRule[]>("/api/v1/rules");
+}
+export function createRule(params: Record<string, string>) {
+  const qs = new URLSearchParams(params);
+  return request<{ id: number; name: string }>(`/api/v1/rules?${qs}`, { method: "POST" });
+}
+export function updateRule(ruleId: number, params: Record<string, string | boolean>) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  }
+  return request(`/api/v1/rules/${ruleId}?${qs}`, { method: "PUT" });
+}
+export function deleteRule(ruleId: number) {
+  return request(`/api/v1/rules/${ruleId}`, { method: "DELETE" });
+}
+export function fetchRuleMatches(ruleId: number, page = 1) {
+  return request<{ items: any[]; total: number }>(`/api/v1/rules/${ruleId}/matches?page=${page}`);
+}

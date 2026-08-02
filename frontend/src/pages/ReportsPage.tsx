@@ -15,7 +15,8 @@ import {
 import dayjs from "dayjs";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { fetchReports, fetchReportDetail, generateReport, ReportItem } from "../api/client";
+import { fetchReports, fetchReportDetail, generateReport } from "../api/client";
+import type { ReportItem } from "../api/client";
 
 const { Text, Title, Paragraph } = Typography;
 const { useBreakpoint } = Grid;
