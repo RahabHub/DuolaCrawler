@@ -1,41 +1,114 @@
-/* 哆啦舆情监测系统 — 全局样式 */
-body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
-#root { width: 100%; max-width: 100%; }
+/* 哆啦舆情 — 全局样式 */
+@import "./tokens.css";
 
-/* ========== Markdown 渲染样式 ========== */
-.markdown-body { line-height: 1.7; }
-.markdown-body h1, .markdown-body h2, .markdown-body h3 { margin: 16px 0 8px; font-weight: 600; color: #1a1a1a; }
-.markdown-body h2 { font-size: 18px; border-bottom: 1px solid #e8e8e8; padding-bottom: 6px; }
-.markdown-body h3 { font-size: 15px; }
-.markdown-body p { margin: 6px 0; }
-.markdown-body ul, .markdown-body ol { padding-left: 20px; margin: 6px 0; }
-.markdown-body li { margin: 2px 0; }
-.markdown-body code { background: #f0f0f0; padding: 2px 6px; border-radius: 3px; font-size: 13px; font-family: "SF Mono", Consolas, monospace; }
-.markdown-body pre { background: #f5f5f5; padding: 12px; border-radius: 6px; overflow-x: auto; margin: 8px 0; }
-.markdown-body pre code { background: none; padding: 0; }
-.markdown-body blockquote { border-left: 3px solid #1677ff; margin: 8px 0; padding: 4px 12px; color: #666; background: #f7f9fc; border-radius: 0 4px 4px 0; }
-.markdown-body table { border-collapse: collapse; margin: 8px 0; width: 100%; }
-.markdown-body th, .markdown-body td { border: 1px solid #e8e8e8; padding: 6px 12px; text-align: left; font-size: 13px; }
-.markdown-body th { background: #fafafa; font-weight: 600; }
-.markdown-body strong { color: #1a1a1a; }
-.markdown-body a { color: #1677ff; }
-.markdown-body hr { border: none; border-top: 1px solid #e8e8e8; margin: 16px 0; }
-
-/* ========== 帖子内容 ========== */
-.post-content { white-space: pre-wrap; word-break: break-word; line-height: 1.8; font-size: 15px; }
-
-/* ========== 帖子卡片 ========== */
-.post-card { cursor: pointer; transition: all 0.2s ease; border-radius: 8px; }
-.post-card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.08); transform: translateY(-1px); }
-
-/* ========== 移动端适配 ========== */
-@media (max-width: 768px) {
-  .post-card .ant-card-body { padding: 12px; }
-  .ant-statistic-content { font-size: 20px !important; }
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--color-app-bg);
+  color: var(--color-text-primary);
+  -webkit-font-smoothing: antialiased;
 }
 
-/* ========== 滚动条美化 ========== */
-::-webkit-scrollbar { width: 6px; height: 6px; }
+#root { width: 100%; max-width: 100%; }
+
+/* ── Ant Design 全局覆盖 ── */
+.ant-layout { background: var(--color-app-bg) !important; }
+.ant-card {
+  border-radius: var(--radius-md) !important;
+  border-color: var(--color-border) !important;
+  box-shadow: var(--shadow-sm);
+}
+.ant-card-head {
+  border-bottom-color: var(--color-border-light) !important;
+  font-weight: 600;
+}
+.ant-table-thead > tr > th {
+  background: var(--color-surface-hover) !important;
+  font-weight: 600;
+  color: var(--color-text-secondary) !important;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.ant-btn-primary {
+  box-shadow: none !important;
+}
+.ant-tag {
+  border-radius: 4px;
+  font-weight: 500;
+}
+.ant-statistic-title { color: var(--color-text-secondary) !important; font-size: 12px !important; }
+.ant-statistic-content { color: var(--color-text-primary) !important; }
+
+/* ── Markdown ── */
+.markdown-body { line-height: 1.7; }
+.markdown-body h2 { font-size: 18px; border-bottom: 1px solid var(--color-border); padding-bottom: 6px; margin: 16px 0 8px; }
+.markdown-body h3 { font-size: 15px; margin: 12px 0 6px; }
+.markdown-body p { margin: 6px 0; }
+.markdown-body ul, .markdown-body ol { padding-left: 20px; margin: 6px 0; }
+.markdown-body code { background: var(--color-app-bg); padding: 2px 6px; border-radius: 3px; font-size: 13px; font-family: var(--font-mono); }
+.markdown-body pre { background: var(--color-app-bg); padding: 12px; border-radius: var(--radius-sm); overflow-x: auto; margin: 8px 0; }
+.markdown-body pre code { background: none; padding: 0; }
+.markdown-body blockquote { border-left: 3px solid var(--color-primary); margin: 8px 0; padding: 4px 12px; color: var(--color-text-secondary); background: var(--color-primary-bg); border-radius: 0 4px 4px 0; }
+.markdown-body table { border-collapse: collapse; margin: 8px 0; width: 100%; }
+.markdown-body th, .markdown-body td { border: 1px solid var(--color-border); padding: 6px 12px; text-align: left; font-size: 13px; }
+.markdown-body th { background: var(--color-surface-hover); font-weight: 600; }
+.markdown-body strong { color: var(--color-text-primary); }
+.markdown-body hr { border: none; border-top: 1px solid var(--color-border); margin: 16px 0; }
+
+/* ── 帖子内容 ── */
+.post-content { white-space: pre-wrap; word-break: break-word; line-height: 1.8; font-size: 15px; }
+.post-card { cursor: pointer; transition: all 0.15s ease; }
+.post-card:hover { box-shadow: var(--shadow-md); transform: translateY(-1px); }
+
+/* ── 滚动条 ── */
+::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #d9d9d9; border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: #bfbfbf; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+/* ── 侧栏菜单 ── */
+.sidebar-menu .ant-menu-item {
+  margin: 2px 8px !important;
+  border-radius: var(--radius-sm) !important;
+  height: 40px !important;
+  line-height: 40px !important;
+}
+.sidebar-menu .ant-menu-item-selected {
+  background: rgba(255, 255, 255, 0.1) !important;
+}
+.sidebar-menu .ant-menu-item a {
+  color: var(--color-sidebar-text) !important;
+}
+.sidebar-menu .ant-menu-item-selected a {
+  color: #fff !important;
+}
+
+/* ── 统计卡片 ── */
+.stat-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  padding: var(--space-lg);
+  transition: box-shadow 0.15s;
+}
+.stat-card:hover { box-shadow: var(--shadow-md); }
+
+/* ── 风险指示条 ── */
+.risk-indicator {
+  display: inline-block;
+  width: 4px;
+  height: 100%;
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+.risk-indicator.critical { background: var(--color-risk-critical); }
+.risk-indicator.high { background: var(--color-risk-high); }
+.risk-indicator.medium { background: var(--color-risk-medium); }
+
+/* ── 移动端 ── */
+@media (max-width: 768px) {
+  .post-card .ant-card-body { padding: 12px; }
+}

@@ -21,7 +21,7 @@ const { TextArea } = Input;
 const { useBreakpoint } = Grid;
 
 const severityColors: Record<string, string> = {
-  critical: "#e74c3c", high: "#e67e22", medium: "#f1c40f", low: "#3498db",
+  critical: "#dc2626", high: "#ea580c", medium: "#ca8a04", low: "#2563eb",
 };
 
 function RulesPage() {

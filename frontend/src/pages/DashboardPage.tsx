@@ -1,5 +1,5 @@
 /**
- * 仪表盘 — KPI 卡片 + 趋势图 + 情感饼图 + 词云 + Top10 热榜。
+ * 仪表盘 — 舆情监控大屏风格。
  * Author: Rahab
  */
 
@@ -18,28 +18,30 @@ const { Text, Title } = Typography;
 const { useBreakpoint } = Grid;
 
 const sentimentColors: Record<string, string> = {
-  positive: "#52c41a", negative: "#e74c3c", neutral: "#1677ff", urgent: "#fa8c16", unknown: "#d9d9d9",
+  positive: "#16a34a", negative: "#e74c3c", neutral: "#64748b", urgent: "#dc2626", unknown: "#94a3b8",
 };
+const CHART_PRIMARY = "#1a56db";
+const CHART_BORDER = "#e2e8f0";
+const CHART_BORDER_LIGHT = "#f1f5f9";
+const CHART_TEXT = "#64748b";
+const CHART_TEXT_LIGHT = "#94a3b8";
 const sentimentNames: Record<string, string> = {
   positive: "正面", negative: "负面", neutral: "中性", urgent: "紧急", unknown: "未分析",
 };
 
 function DashboardPage() {
   const screens = useBreakpoint();
-  const span = screens.xs ? 24 : screens.sm ? 12 : 6;
-
   const { data, isLoading } = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => fetchDashboardSummary("week"),
     refetchInterval: 60000,
   });
-
   const { data: wordCloudData } = useQuery({
     queryKey: ["wordcloud"],
     queryFn: () => fetchWordCloud(7),
   });
 
-  if (isLoading || !data) return <Skeleton active />;
+  if (isLoading || !data) return <Skeleton active paragraph={{ rows: 6 }} />;
 
   const total = data.total_posts || 1;
   const positive = data.sentiment_distribution?.positive || 0;
@@ -47,92 +49,115 @@ function DashboardPage() {
   const analyzed = Math.max(total - (data.sentiment_distribution?.unknown || 0), 1);
   const positiveRate = Math.round(positive / analyzed * 100);
   const negativeRate = Math.round(negative / analyzed * 100);
+  const hasAlerts = data.high_alerts > 0;
 
-  // 情感饼图 — 使用英文 key 匹配颜色
+  // 情感饼图
   const sentimentData = Object.entries(data.sentiment_distribution || {})
     .filter(([k]) => k !== "unknown")
     .map(([name, value]) => ({
-      name: sentimentNames[name] || name,
-      value,
+      name: sentimentNames[name] || name, value,
       itemStyle: { color: sentimentColors[name] || "#d9d9d9" },
     }));
 
   const pieOption = {
     tooltip: { trigger: "item" as const, formatter: "{b}: {c} 条 ({d}%)" },
-    legend: { bottom: 0, textStyle: { fontSize: 11 } },
+    legend: { bottom: 0, textStyle: { fontSize: 11, color: CHART_TEXT } },
     series: [{
-      type: "pie" as const,
-      radius: ["40%", "70%"],
-      center: ["50%", "45%"],
+      type: "pie" as const, radius: ["45%", "72%"], center: ["50%", "43%"],
       itemStyle: { borderRadius: 4, borderColor: "#fff", borderWidth: 2 },
-      label: { show: false },
-      data: sentimentData,
+      label: { show: false }, data: sentimentData,
     }],
   };
 
   // 每日趋势
+  const trendData = data.daily_trend || [];
   const trendOption = {
-    tooltip: { trigger: "axis" as const },
-    grid: { left: 35, right: 10, top: 10, bottom: 20 },
+    tooltip: {
+      trigger: "axis" as const,
+      backgroundColor: "#fff",
+      borderColor: CHART_BORDER,
+      textStyle: { color: "#0f172a" },
+    },
+    grid: { left: 36, right: 10, top: 10, bottom: 24 },
     xAxis: {
       type: "category" as const,
-      data: (data.daily_trend || []).map((d: any) => d.date.slice(5)),
-      axisLabel: { fontSize: 10 },
+      data: trendData.map((d: any) => d.date.slice(5)),
+      axisLabel: { fontSize: 10, color: CHART_TEXT_LIGHT },
+      axisLine: { lineStyle: { color: CHART_BORDER } },
     },
-    yAxis: { type: "value" as const, minInterval: 1 },
+    yAxis: {
+      type: "value" as const, minInterval: 1,
+      axisLabel: { fontSize: 10, color: CHART_TEXT_LIGHT },
+      splitLine: { lineStyle: { color: CHART_BORDER_LIGHT } },
+    },
     series: [{
-      type: "bar" as const,
-      data: (data.daily_trend || []).map((d: any) => d.count),
-      itemStyle: { color: "#1677ff", borderRadius: [4, 4, 0, 0] },
-      barMaxWidth: 32,
+      type: "bar" as const, data: trendData.map((d: any) => d.count),
+      itemStyle: {
+        color: CHART_PRIMARY, borderRadius: [6, 6, 0, 0], opacity: 0.85,
+      },
+      barMaxWidth: 28,
+      emphasis: { itemStyle: { opacity: 1 } },
     }],
   };
 
-  // 词云
-  const wordCloudWords = (wordCloudData || []).slice(0, 60);
+  const wordCloudWords = (wordCloudData || []).slice(0, 50);
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <Title level={screens.xs ? 4 : 3} style={{ margin: 0 }}>仪表盘</Title>
-        <Text type="secondary" style={{ fontSize: 12 }}>
+      {/* 页面标题 */}
+      <div style={{ marginBottom: 24 }}>
+        <Title level={screens.xs ? 4 : 3} style={{ margin: 0 }}>
+          舆情仪表盘
+        </Title>
+        <Text type="secondary" style={{ fontSize: 13 }}>
           最后采集: {data.last_crawl_time ? dayjs(data.last_crawl_time).format("HH:mm:ss") : "—"}
         </Text>
       </div>
 
-      {/* KPI 卡片 */}
+      {/* ── 第一行: KPI 概览 ── */}
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        <Col span={span}>
-          <Card size="small"><Statistic title="本周帖子" value={data.period_posts} prefix={<FileTextOutlined />} suffix={`/ 总计 ${total}`} /></Card>
+        <Col xs={12} sm={6}>
+          <div className="stat-card">
+            <Statistic title="本周帖子" value={data.period_posts} prefix={<FileTextOutlined />}
+              suffix={<Text type="secondary" style={{ fontSize: 13 }}>/ {total}</Text>} />
+          </div>
         </Col>
-        <Col span={span}>
-          <Card size="small"><Statistic title="信科院相关" value={data.xinke_posts} prefix={<RiseOutlined />} /></Card>
+        <Col xs={12} sm={6}>
+          <div className="stat-card">
+            <Statistic title="信科院相关" value={data.xinke_posts} prefix={<RiseOutlined />}
+              valueStyle={{ color: data.xinke_posts > 0 ? "var(--color-primary)" : undefined }} />
+          </div>
         </Col>
-        <Col span={span}>
-          <Card size="small">
-            <Statistic title="高危告警" value={data.high_alerts} prefix={<WarningOutlined />}
-              styles={{ content: { color: data.high_alerts > 0 ? "#e74c3c" : "#52c41a" } }} />
-          </Card>
+        <Col xs={12} sm={6}>
+          <div className="stat-card" style={{ borderColor: hasAlerts ? "var(--color-risk-critical)" : undefined }}>
+            <Statistic
+              title="高危告警" value={data.high_alerts}
+              prefix={hasAlerts ? <WarningOutlined style={{ color: "var(--color-risk-critical)" }} /> : <CheckCircleOutlined style={{ color: "var(--color-sentiment-positive)" }} />}
+              valueStyle={{ color: hasAlerts ? "var(--color-risk-critical)" : "var(--color-sentiment-positive)" }}
+            />
+          </div>
         </Col>
-        <Col span={span}>
-          <Card size="small">
-            <Statistic title="正负面比" value={negative > 0 ? `${positiveRate}:${negativeRate}` : "—"}
-              prefix={positiveRate >= 50 ? <CheckCircleOutlined /> : <CloseCircleOutlined />} />
-          </Card>
+        <Col xs={12} sm={6}>
+          <div className="stat-card">
+            <Statistic
+              title="正负面比" value={negative > 0 ? `${positiveRate}:${negativeRate}` : "—"}
+              prefix={positiveRate >= 50 ? <CheckCircleOutlined style={{ color: "var(--color-sentiment-positive)" }} /> : <CloseCircleOutlined style={{ color: "var(--color-sentiment-negative)" }} />}
+            />
+          </div>
         </Col>
       </Row>
 
-      {/* 图表区: 趋势 + 饼图 */}
-      <Row gutter={[12, 12]}>
+      {/* ── 第二行: 趋势图 + 情感饼图 ── */}
+      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
         <Col xs={24} lg={14}>
-          <Card title="每日发帖趋势" size="small">
-            {(data.daily_trend || []).length > 0
+          <Card title="每日帖子趋势" size="small">
+            {trendData.length > 0
               ? <ReactECharts option={trendOption} style={{ height: 220 }} />
               : <Empty description="暂无趋势数据" />}
           </Card>
         </Col>
         <Col xs={24} lg={10}>
-          <Card title="情感分布" size="small">
+          <Card title="情感分布 (本周)" size="small">
             {sentimentData.length > 0
               ? <ReactECharts option={pieOption} style={{ height: 220 }} />
               : <Empty description="暂无情感数据" />}
@@ -140,22 +165,20 @@ function DashboardPage() {
         </Col>
       </Row>
 
-      {/* 词云 + Top10 */}
-      <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
+      {/* ── 第三行: 词云 + 热榜 ── */}
+      <Row gutter={[12, 12]}>
         <Col xs={24} lg={12}>
-          <Card title="热词云图 (本周)" size="small">
-            {wordCloudWords.length > 0 ? (
-              <WordCloud
-                words={wordCloudWords.map(w => ({ text: w.word, value: w.count }))}
-                height={240}
-              />
-            ) : (
-              <Empty description="暂无足够数据" />
-            )}
+          <Card title="热词云图" size="small">
+            {wordCloudWords.length > 0
+              ? <WordCloud words={wordCloudWords.map(w => ({ text: w.word, value: w.count }))} height={240} />
+              : <Empty description="暂无足够数据" />}
           </Card>
         </Col>
         <Col xs={24} lg={12}>
-          <Card title={<><FireOutlined /> 实时热榜 Top10</>} size="small" style={{ maxHeight: 340, overflow: "auto" }}>
+          <Card
+            title={<Space><FireOutlined style={{ color: "var(--color-risk-high)" }} />实时热榜 Top10</Space>}
+            size="small" style={{ maxHeight: 350, overflow: "auto" }}
+          >
             <DashboardHotPosts />
           </Card>
         </Col>
@@ -164,7 +187,6 @@ function DashboardPage() {
   );
 }
 
-/** 内嵌热榜组件 — 独立 query 避免阻塞主仪表盘加载 */
 function DashboardHotPosts() {
   const screens = Grid.useBreakpoint();
   const { data, isLoading } = useQuery({
@@ -180,20 +202,26 @@ function DashboardHotPosts() {
       size="small"
       dataSource={data}
       renderItem={(item: any, idx: number) => (
-        <List.Item style={{ padding: "6px 0" }}>
+        <List.Item style={{ padding: "6px 0", borderBottom: "1px solid var(--color-border-light)" }}>
           <Space style={{ width: "100%", justifyContent: "space-between" }}>
             <Space size={4}>
-              <Tag color={idx < 3 ? "red" : "default"} style={{ minWidth: 20, textAlign: "center" }}>
+              <span style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                width: 22, height: 22, borderRadius: 4,
+                background: idx < 3 ? (idx === 0 ? "var(--color-risk-critical)" : idx === 1 ? "var(--color-risk-high)" : "var(--color-risk-medium)") : "var(--color-app-bg)",
+                color: idx < 3 ? "#fff" : "var(--color-text-tertiary)",
+                fontSize: 12, fontWeight: 600,
+              }}>
                 {idx + 1}
-              </Tag>
-              <Text ellipsis style={{ maxWidth: screens.xs ? 180 : 280 }}>
+              </span>
+              <Text ellipsis style={{ maxWidth: screens.xs ? 160 : 260, fontSize: 13 }}>
                 {item.name?.slice(0, 50)}
               </Text>
             </Space>
-            <Space size={12} style={{ flexShrink: 0 }}>
-              <Text type="secondary"><FireOutlined /> {item.hot}</Text>
-              <Text type="secondary"><MessageOutlined /> {item.commentsum}</Text>
-              <Text type="secondary"><LikeOutlined /> {item.zansum}</Text>
+            <Space size={10} style={{ flexShrink: 0 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}><FireOutlined /> {item.hot}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}><MessageOutlined /> {item.commentsum}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}><LikeOutlined /> {item.zansum}</Text>
             </Space>
           </Space>
         </List.Item>

@@ -1,12 +1,14 @@
 /**
- * 应用入口 — 响应式布局 + 认证守卫。
+ * 应用入口 — 深色侧栏 + 响应式布局。
  * Author: Rahab
  */
 
-import { useState, useEffect, Suspense, lazy } from "react";
+import { useState, useEffect, Suspense } from "react";
 import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography } from "antd";
+import {
+  ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography, Badge,
+} from "antd";
 import {
   DashboardOutlined, UnorderedListOutlined, RobotOutlined,
   AlertOutlined, MenuFoldOutlined, MenuUnfoldOutlined, LogoutOutlined,
@@ -27,20 +29,14 @@ import PageLoading from "./components/PageLoading";
 import { isLoggedIn, clearToken, fetchMe } from "./api/client";
 
 const queryClient = new QueryClient();
-const { Sider, Content, Header } = Layout;
+const { Sider, Content } = Layout;
 const { useBreakpoint } = Grid;
 const { Text } = Typography;
 
-/** 认证守卫: 未登录重定向到 /login */
 function AuthGuard({ children }: { children: React.ReactNode }) {
   const location = useLocation();
-  if (!isLoggedIn() && location.pathname !== "/login") {
-    return <LoginPage />;
-  }
-  if (isLoggedIn() && location.pathname === "/login") {
-    window.location.href = "/";
-    return null;
-  }
+  if (!isLoggedIn() && location.pathname !== "/login") return <LoginPage />;
+  if (isLoggedIn() && location.pathname === "/login") { window.location.href = "/"; return null; }
   return <>{children}</>;
 }
 
@@ -53,93 +49,173 @@ function AppLayout() {
   const [userName, setUserName] = useState("");
 
   useEffect(() => {
-    if (isLoggedIn()) {
-      fetchMe().then(u => setUserName(u.nickname || "用户")).catch(() => {});
-    }
+    if (isLoggedIn()) fetchMe().then(u => setUserName(u.nickname || "用户")).catch(() => {});
   }, []);
 
-  const handleLogout = () => {
-    clearToken();
-    queryClient.clear();
-    navigate("/login");
-  };
+  const handleLogout = () => { clearToken(); queryClient.clear(); navigate("/login"); };
 
   const menuItems = [
     { key: "/", icon: <DashboardOutlined />, label: <NavLink to="/">仪表盘</NavLink> },
     { key: "/posts", icon: <UnorderedListOutlined />, label: <NavLink to="/posts">帖子浏览</NavLink> },
+    { key: "/search", icon: <SearchOutlined />, label: <NavLink to="/search">高级搜索</NavLink> },
     { key: "/agent", icon: <RobotOutlined />, label: <NavLink to="/agent">AI 助手</NavLink> },
     { key: "/alerts", icon: <AlertOutlined />, label: <NavLink to="/alerts">告警中心</NavLink> },
-    { key: "/settings", icon: <SettingOutlined />, label: <NavLink to="/settings">设置</NavLink> },
+    { key: "/rules", icon: <BellOutlined />, label: <NavLink to="/rules">监控规则</NavLink> },
     { key: "/reports", icon: <FileTextOutlined />, label: <NavLink to="/reports">报告</NavLink> },
-    { key: "/search", icon: <SearchOutlined />, label: <NavLink to="/search">搜索</NavLink> },
-    { key: "/rules", icon: <BellOutlined />, label: <NavLink to="/rules">规则</NavLink> },
+    { key: "/settings", icon: <SettingOutlined />, label: <NavLink to="/settings">设置</NavLink> },
   ];
 
   const selectedKey = "/" + location.pathname.split("/")[1];
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
+      {/* 深色侧栏 */}
       {!isMobile && (
-        <Sider collapsible collapsed={collapsed} onCollapse={setCollapsed} theme="light" width={200}
-          style={{ borderRight: "1px solid #f0f0f0" }}>
-          <div style={{ height: 56, display: "flex", alignItems: "center", justifyContent: "center",
-            fontWeight: "bold", fontSize: collapsed ? 14 : 16, borderBottom: "1px solid #f0f0f0", color: "#1677ff" }}>
-            {collapsed ? "舆情" : "哆啦舆情"}
+        <Sider
+          collapsible collapsed={collapsed} onCollapse={setCollapsed}
+          width={220}
+          style={{ background: "var(--color-sidebar-bg)" }}
+          trigger={null}
+        >
+          {/* Logo 区 */}
+          <div style={{
+            height: 56, display: "flex", alignItems: "center",
+            padding: collapsed ? "0 16px" : "0 20px",
+            borderBottom: "1px solid rgba(255,255,255,0.08)",
+          }}>
+            <div style={{
+              width: 28, height: 28, borderRadius: 6,
+              background: "linear-gradient(135deg, #1a56db, #3b82f6)",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              color: "#fff", fontWeight: 700, fontSize: 14, flexShrink: 0,
+            }}>D</div>
+            {!collapsed && (
+              <span style={{ color: "#fff", fontWeight: 600, fontSize: 16, marginLeft: 10 }}>
+                哆啦舆情
+              </span>
+            )}
           </div>
-          <Menu mode="inline" selectedKeys={[selectedKey]} items={menuItems} style={{ borderRight: 0, marginTop: 8 }} />
+
+          <Menu
+            mode="inline"
+            selectedKeys={[selectedKey]}
+            items={menuItems}
+            className="sidebar-menu"
+            style={{
+              background: "transparent", borderRight: 0, marginTop: 8, color: "var(--color-sidebar-text)",
+            }}
+            theme="dark"
+          />
+
+          {/* 收起按钮 */}
+          <div style={{
+            position: "absolute", bottom: 16, width: "100%", textAlign: "center",
+          }}>
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed(!collapsed)}
+              style={{ color: "var(--color-sidebar-text)" }}
+            />
+          </div>
         </Sider>
       )}
 
       <Layout>
-        {/* 顶部栏 */}
-        {(isMobile || !isMobile) && (
-          <Header style={{ background: "#fff", padding: "0 16px", display: "flex",
-            alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #f0f0f0", height: 48 }}>
+        {/* 移动端顶栏 */}
+        {isMobile && (
+          <div style={{
+            height: 48, background: "var(--color-sidebar-bg)", display: "flex",
+            alignItems: "center", padding: "0 12px", justifyContent: "space-between",
+          }}>
             <Space>
-              {isMobile && (
-                <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-                  onClick={() => setCollapsed(!collapsed)} />
-              )}
-              <span style={{ fontWeight: "bold", fontSize: 16, color: "#1677ff" }}>哆啦舆情</span>
+              <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                onClick={() => setCollapsed(!collapsed)}
+                style={{ color: "#fff" }} />
+              <span style={{ color: "#fff", fontWeight: 600, fontSize: 15 }}>哆啦舆情</span>
             </Space>
             {userName && (
-              <Dropdown menu={{ items: [{ key: "logout", icon: <LogoutOutlined />, label: "退出登录", onClick: handleLogout }] }}>
+              <Dropdown menu={{ items: [{ key: "logout", icon: <LogoutOutlined />, label: "退出", onClick: handleLogout }] }}>
                 <Space style={{ cursor: "pointer" }}>
-                  <UserOutlined />
-                  <Text>{userName}</Text>
+                  <UserOutlined style={{ color: "#94a3b8" }} />
+                  <Text style={{ color: "#94a3b8", fontSize: 13 }}>{userName}</Text>
                 </Space>
               </Dropdown>
             )}
-          </Header>
+          </div>
         )}
 
-        {/* 移动端菜单 */}
+        {/* 桌面端顶栏 */}
+        {!isMobile && (
+          <div style={{
+            height: 48, background: "var(--color-surface)", display: "flex",
+            alignItems: "center", justifyContent: "space-between",
+            padding: "0 24px", borderBottom: "1px solid var(--color-border)",
+          }}>
+            <Space>
+              <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                onClick={() => setCollapsed(!collapsed)} />
+              <Text type="secondary" style={{ fontSize: 13 }}>
+                {location.pathname === "/" && "仪表盘"}
+                {location.pathname.startsWith("/posts") && "帖子浏览"}
+                {location.pathname === "/search" && "高级搜索"}
+                {location.pathname === "/agent" && "AI 助手"}
+                {location.pathname === "/alerts" && "告警中心"}
+                {location.pathname === "/rules" && "监控规则"}
+                {location.pathname === "/reports" && "报告中心"}
+                {location.pathname === "/settings" && "设置"}
+              </Text>
+            </Space>
+            {userName && (
+              <Dropdown menu={{ items: [{ key: "logout", icon: <LogoutOutlined />, label: "退出", onClick: handleLogout }] }}>
+                <Space style={{ cursor: "pointer" }}>
+                  <div style={{
+                    width: 28, height: 28, borderRadius: "50%", background: "var(--color-primary-bg)",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    color: "var(--color-primary)", fontWeight: 600, fontSize: 13,
+                  }}>
+                    {userName[0]}
+                  </div>
+                  <Text style={{ fontSize: 13 }}>{userName}</Text>
+                </Space>
+              </Dropdown>
+            )}
+          </div>
+        )}
+
+        {/* 移动端弹出菜单 */}
         {isMobile && collapsed && (
-          <div style={{ position: "fixed", top: 48, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.3)", zIndex: 100 }}
+          <div style={{ position: "fixed", top: 48, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.4)", zIndex: 100 }}
             onClick={() => setCollapsed(false)}>
-            <div style={{ background: "#fff", width: 200, height: "100%", paddingTop: 8 }}
-              onClick={(e) => e.stopPropagation()}>
-              <Menu mode="inline" selectedKeys={[selectedKey]} items={menuItems} style={{ borderRight: 0 }}
-                onClick={() => setCollapsed(false)} />
+            <div style={{ background: "var(--color-sidebar-bg)", width: 220, height: "100%", paddingTop: 8 }}
+              onClick={e => e.stopPropagation()}>
+              <Menu mode="inline" selectedKeys={[selectedKey]} items={menuItems}
+                style={{ background: "transparent", borderRight: 0 }}
+                theme="dark" onClick={() => setCollapsed(false)} />
             </div>
           </div>
         )}
 
-        <Content style={{ padding: isMobile ? 12 : 24, background: "#f5f5f5", overflow: "auto",
-          maxWidth: 1400, margin: "0 auto", width: "100%" }}>
+        <Content style={{
+          padding: isMobile ? 12 : 24,
+          overflow: "auto",
+          maxWidth: 1440,
+          margin: "0 auto",
+          width: "100%",
+        }}>
           <Suspense fallback={<PageLoading />}>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/" element={<DashboardPage />} />
-            <Route path="/posts" element={<PostListPage />} />
-            <Route path="/posts/:id" element={<PostDetailPage />} />
-            <Route path="/agent" element={<AgentChatPage />} />
-            <Route path="/alerts" element={<AlertCenterPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/reports" element={<ReportsPage />} />
-            <Route path="/search" element={<SearchPage />} />
-            <Route path="/rules" element={<RulesPage />} />
-          </Routes>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/" element={<DashboardPage />} />
+              <Route path="/posts" element={<PostListPage />} />
+              <Route path="/posts/:id" element={<PostDetailPage />} />
+              <Route path="/search" element={<SearchPage />} />
+              <Route path="/agent" element={<AgentChatPage />} />
+              <Route path="/alerts" element={<AlertCenterPage />} />
+              <Route path="/rules" element={<RulesPage />} />
+              <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+            </Routes>
           </Suspense>
         </Content>
       </Layout>
@@ -150,7 +226,18 @@ function AppLayout() {
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: "#1677ff", borderRadius: 6 } }}>
+      <ConfigProvider
+        locale={zhCN}
+        theme={{
+          token: {
+            colorPrimary: "#1a56db",
+            borderRadius: 6,
+            fontFamily: "var(--font-sans)",
+            colorBgContainer: "#ffffff",
+            colorBorder: "#e2e8f0",
+          },
+        }}
+      >
         <BrowserRouter>
           <AuthGuard>
             <AppLayout />

@@ -20,12 +20,10 @@ import type { PostItem } from "../api/client";
 const { Text, Paragraph } = Typography;
 
 const sentimentColors: Record<string, string> = {
-  positive: "green", negative: "red", neutral: "blue",
-  urgent: "#e74c3c", unknown: "default",
+  positive: "#16a34a", negative: "#e74c3c", neutral: "#64748b", urgent: "#dc2626", unknown: "default",
 };
 const riskColors: Record<string, string> = {
-  critical: "#e74c3c", high: "#e67e22", medium: "#f1c40f",
-  low: "#3498db", none: "default",
+  critical: "#dc2626", high: "#ea580c", medium: "#ca8a04", low: "#2563eb", none: "default",
 };
 
 function PostListPage() {
@@ -52,15 +50,17 @@ function PostListPage() {
       <Typography.Title level={3}>帖子浏览</Typography.Title>
 
       {/* 搜索栏 */}
-      <Space style={{ marginBottom: 16 }} wrap>
+      <div style={{ marginBottom: 16, padding: 16, background: "var(--color-surface)", borderRadius: "var(--radius-md)", border: "1px solid var(--color-border)" }}>
+        <Space wrap size={[8, 8]} style={{ width: "100%" }}>
         <Input.Search
-          placeholder="搜索帖子内容..."
+          placeholder="搜索帖子..."
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           onSearch={(v) => { setSearchKeyword(v); setPage(1); }}
-          style={{ width: 300 }}
+          style={{ width: screens.xs ? "100%" : 280 }}
           prefix={<SearchOutlined />}
           allowClear
+          size="middle"
         />
         <Select
           placeholder="情感筛选"
@@ -96,6 +96,7 @@ function PostListPage() {
           仅信科院
         </Tag.CheckableTag>
       </Space>
+      </div>
 
       {/* 帖子列表 */}
       {isLoading ? (

@@ -20,7 +20,7 @@ const { Text, Title, Paragraph } = Typography;
 const { useBreakpoint } = Grid;
 
 const sentimentColors: Record<string, string> = {
-  positive: "green", negative: "red", neutral: "blue", urgent: "#e74c3c", unknown: "default",
+  positive: "#16a34a", negative: "#e74c3c", neutral: "#64748b", urgent: "#dc2626", unknown: "default",
 };
 
 function SearchPage() {
