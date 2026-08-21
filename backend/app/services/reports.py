@@ -4,26 +4,28 @@ Author: Rahab
 """
 
 import logging
-import os
-import subprocess
-import tempfile
+import shutil
+# 仅调用解析后的 LibreOffice 可执行文件，不启用 shell。
+import subprocess  # nosec B404
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from docx import Document
-from docx.shared import Inches, Pt, Cm, RGBColor
+from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
-from docx.enum.section import WD_ORIENT
 from docx.oxml.ns import qn
-from sqlalchemy import select, func, text, desc
+from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.post import Post, Topic
+from app.models.post import Comment, Post
 from app.models.alert import Alert
+from app.models.event import PublicOpinionEvent
+from app.models.event_alert import EventAlert
 from app.models.system import Report
+from app.services.event_briefing import build_event_briefing
 from app.services.llm import _chat
 
 logger = logging.getLogger(__name__)
@@ -274,6 +276,24 @@ class ReportBuilder:
         else:
             self.doc.add_paragraph("(本周期暂无信科院相关帖子)")
 
+    def add_event_section(self, stats: dict):
+        """添加学院优先的事件研判与证据索引。"""
+        self.add_heading("重点事件研判", 1)
+        events = stats.get("events", [])
+        if not events:
+            self.doc.add_paragraph("本周期未形成新的重点舆情事件。")
+            return
+        for index, event in enumerate(events[:10], 1):
+            self.add_heading(
+                f"{index}. [{event['risk_label']}] {event['title']}",
+                2,
+            )
+            self.doc.add_paragraph(event["conclusion"])
+            self.doc.add_paragraph(
+                f"阶段：{event['stage_label']}；证据：{event['evidence_count']} 条；"
+                f"事件编号：#{event['id']}"
+            )
+
     def add_ai_analysis(self, stats: dict):
         """LLM 综合分析和建议。"""
         self.add_heading("AI 综合分析", 1)
@@ -364,10 +384,15 @@ def convert_to_pdf(docx_path: Path, pdf_path: Path) -> Optional[Path]:
     优先使用 LibreOffice，其次尝试 Word。
     """
     # 方案 A: LibreOffice headless
+    libreoffice_path = shutil.which("libreoffice")
+    if libreoffice_path is None:
+        logger.warning("LibreOffice 不可用，跳过 PDF 转换")
+        return None
     try:
-        result = subprocess.run(
+        # 可执行文件已解析为绝对路径，文档路径和参数均由服务端生成。
+        result = subprocess.run(  # nosec B603
             [
-                "libreoffice", "--headless", "--convert-to", "pdf",
+                libreoffice_path, "--headless", "--convert-to", "pdf",
                 "--outdir", str(pdf_path.parent),
                 str(docx_path),
             ],
@@ -379,7 +404,7 @@ def convert_to_pdf(docx_path: Path, pdf_path: Path) -> Optional[Path]:
     except (FileNotFoundError, subprocess.TimeoutExpired):
         pass
 
-    logger.warning("LibreOffice 不可用，跳过 PDF 转换")
+    logger.warning("LibreOffice 转换失败，跳过 PDF 输出")
     return None
 
 
@@ -390,6 +415,9 @@ def convert_to_pdf(docx_path: Path, pdf_path: Path) -> Optional[Path]:
 async def generate_report(
     db: AsyncSession,
     report_type: str = "weekly",
+    *,
+    now: datetime | None = None,
+    force_new_version: bool = False,
 ) -> Report:
     """
     生成一份完整的舆情报告。
@@ -399,36 +427,48 @@ async def generate_report(
     4. 尝试转为 PDF
     5. 存入数据库
     """
-    now = datetime.now()
+    if report_type not in {"weekly", "monthly"}:
+        raise ValueError("report_type must be weekly or monthly")
+    current = now or datetime.now()
+    period_key = (
+        current.strftime("%G-W%V")
+        if report_type == "weekly"
+        else current.strftime("%Y-%m")
+    )
+    latest_report = await db.scalar(
+        select(Report)
+        .where(
+            Report.report_type == report_type,
+            Report.period_key == period_key,
+        )
+        .order_by(desc(Report.version))
+        .limit(1)
+    )
+    if latest_report is not None and not force_new_version:
+        return latest_report
+    version = (latest_report.version + 1) if latest_report else 1
 
     # 确定时间范围
     if report_type == "weekly":
-        period_start = now - timedelta(days=7)
+        period_start = current - timedelta(days=7)
     else:
-        period_start = now - timedelta(days=30)
-    period_end = now
+        period_start = current - timedelta(days=30)
+    period_end = current
 
     # 聚合统计数据
     stats = await _aggregate_stats(db, period_start, period_end)
 
-    # LLM 生成摘要
-    summary_prompt = f"""
-你是一个校园舆情分析助手。请用一段话(200字以内)概括以下数据的要点:
-- 周期: {period_start.strftime('%Y-%m-%d')} 至 {period_end.strftime('%Y-%m-%d')}
-- 总帖子: {stats['total_posts']} 条
-- 信科院相关: {stats['xinke_posts']} 条
-- 情感分布: {stats.get('sentiment_distribution', {})}
-- 告警: {stats['alert_count']} 条
-"""
-    try:
-        summary = _chat(
-            system_prompt="你是专业的校园舆情分析师，输出简洁有力。",
-            user_message=summary_prompt,
-            max_tokens=300,
-            temperature=0.3,
-        )
-    except Exception:
-        summary = f"本{report_type == 'weekly' and '周' or '月'}共采集{stats['total_posts']}条帖子，其中信科院相关{stats['xinke_posts']}条，触发告警{stats['alert_count']}条。"
+    stats.update({
+        "report_type": report_type,
+        "period_key": period_key,
+        "version": version,
+    })
+    summary = (
+        f"本{report_type == 'weekly' and '周' or '月'}形成 "
+        f"{stats['event_count']} 个舆情事件，其中信科院重点事件 "
+        f"{stats['college_event_count']} 个，需要关注 "
+        f"{stats['attention_event_count']} 个。系统已按事件归并原帖证据。"
+    )
 
     # 构建 Word 文档
     builder = ReportBuilder(report_type, period_start, period_end)
@@ -439,7 +479,7 @@ async def generate_report(
     builder.add_topics_section(stats)
     builder.add_alerts_section(stats)
     builder.add_xinke_focus(stats)
-    builder.add_ai_analysis(stats)
+    builder.add_event_section(stats)
     builder.add_appendix(stats)
 
     # 保存
@@ -453,19 +493,74 @@ async def generate_report(
     pdf_result = convert_to_pdf(docx_path, pdf_path)
 
     # 存入数据库
+    markdown = _build_report_markdown(
+        report_type,
+        period_start,
+        period_end,
+        summary,
+        stats,
+    )
+    file_lines = f"\n\n## 报告文件\nWord: {docx_path}"
+    if pdf_result:
+        file_lines += f"\nPDF: {pdf_path}"
     report = Report(
         report_type=report_type,
+        period_key=period_key,
+        version=version,
+        content_format="event_markdown",
+        generation_status="ready",
         period_start=period_start,
         period_end=period_end,
-        title=f"哆啦校圈舆情{report_type == 'weekly' and '周报' or '月报'} ({period_start.strftime('%m.%d')}-{period_end.strftime('%m.%d')})",
+        title=(
+            f"信息科学学院舆情{report_type == 'weekly' and '周报' or '月报'} "
+            f"({period_start.strftime('%m.%d')}-{period_end.strftime('%m.%d')}) v{version}"
+        ),
         summary=summary,
-        full_content=f"Word: {docx_path}" + (f"\nPDF: {pdf_path}" if pdf_result else ""),
+        full_content=markdown + file_lines,
         stats=stats,
     )
     db.add(report)
     await db.commit()
 
     return report
+
+
+def _build_report_markdown(
+    report_type: str,
+    period_start: datetime,
+    period_end: datetime,
+    summary: str,
+    stats: dict,
+) -> str:
+    """构建可直接在前端阅读的事件级报告正文。"""
+    label = "周报" if report_type == "weekly" else "月报"
+    lines = [
+        f"# 信息科学学院舆情{label}",
+        "",
+        f"> {period_start:%Y-%m-%d} 至 {period_end:%Y-%m-%d}",
+        "",
+        "## 总体结论",
+        summary,
+        "",
+        "## 重点事件",
+    ]
+    if not stats.get("events"):
+        lines.append("本周期未形成新的重点舆情事件。")
+    for index, event in enumerate(stats.get("events", []), 1):
+        lines.extend([
+            "",
+            f"### {index}. [{event['risk_label']}] {event['title']}",
+            event["conclusion"],
+            f"- 阶段：{event['stage_label']}",
+            f"- 证据：{event['evidence_count']} 条",
+            f"- [查看事件时间线与证据]({event['event_url']})",
+        ])
+    lines.extend([
+        "",
+        "## 数据说明",
+        "本报告由本地事件、指标快照和原帖证据自动生成，不替代人工事实认定。",
+    ])
+    return "\n".join(lines)
 
 
 async def _aggregate_stats(
@@ -495,9 +590,9 @@ async def _aggregate_stats(
 
     # 总评论
     r = await db.execute(
-        select(func.count()).select_from(text("comments")).where(
-            text("createtime BETWEEN :start AND :end"),
-        ).params(start=period_start, end=period_end)
+        select(func.count(Comment.id)).where(
+            Comment.createtime.between(period_start, period_end)
+        )
     )
     stats["total_comments"] = r.scalar() or 0
 
@@ -598,5 +693,59 @@ async def _aggregate_stats(
         }
         for p in xinke_rows.scalars().all()
     ]
+
+    # 事件是周期报告的主体：持续事件只要在周期内仍有活动就纳入。
+    event_rows = await db.execute(
+        select(PublicOpinionEvent)
+        .where(
+            PublicOpinionEvent.first_seen_at <= period_end,
+            PublicOpinionEvent.last_activity_at >= period_start,
+        )
+        .order_by(
+            desc(PublicOpinionEvent.college_relevance),
+            desc(PublicOpinionEvent.burst_score),
+            desc(PublicOpinionEvent.last_activity_at),
+        )
+        .limit(20)
+    )
+    events = list(event_rows.scalars().all())
+    event_ids = [event.id for event in events]
+    attention_ids: set[int] = set()
+    if event_ids:
+        attention_rows = await db.execute(
+            select(EventAlert.event_id).where(
+                EventAlert.event_id.in_(event_ids),
+                EventAlert.status.in_({"new", "acknowledged"}),
+                EventAlert.severity.in_({"critical", "high"}),
+            )
+        )
+        attention_ids = set(attention_rows.scalars().all())
+
+    event_details = []
+    for event in events:
+        briefing = await build_event_briefing(db, event.id, now=period_end)
+        if briefing is None:
+            continue
+        event_details.append({
+            "id": event.id,
+            "title": event.title,
+            "summary": event.summary,
+            "event_url": briefing["event_url"],
+            "risk_level": briefing["risk_level"],
+            "risk_label": briefing["risk_label"],
+            "stage": briefing["stage"],
+            "stage_label": briefing["stage_label"],
+            "conclusion": briefing["conclusion"],
+            "college_relevance": event.college_relevance,
+            "evidence_count": len(briefing["citations"]),
+            "citations": briefing["citations"][:5],
+            "needs_attention": event.id in attention_ids,
+        })
+    stats["event_count"] = len(event_details)
+    stats["college_event_count"] = sum(
+        item["college_relevance"] >= 0.5 for item in event_details
+    )
+    stats["attention_event_count"] = len(attention_ids)
+    stats["events"] = event_details
 
     return stats

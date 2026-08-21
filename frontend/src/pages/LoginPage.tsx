@@ -7,7 +7,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card, Input, Button, Typography, message, Space } from "antd";
 import { KeyOutlined, LoginOutlined } from "@ant-design/icons";
-import { setToken } from "../api/client";
+import { login } from "../api/client";
 
 const { Title, Text } = Typography;
 
@@ -20,13 +20,8 @@ function LoginPage() {
     if (!token.trim()) return;
     setLoading(true);
     try {
-      const res = await fetch(`http://localhost:8000/api/v1/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Auth-Token": token.trim() },
-      });
-      const data = await res.json();
+      const data = await login(token.trim());
       if (data.code === 0) {
-        setToken(token.trim());
         message.success(`欢迎回来，${data.data.nickname || "用户"}`);
         navigate("/");
       } else {

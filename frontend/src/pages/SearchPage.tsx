@@ -6,8 +6,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Card, Input, Button, Select, Tag, Space, Typography, List, Segmented,
-  Skeleton, Empty, Badge, Grid, Divider, Alert,
+  Card, Input, Select, Tag, Space, Typography, List, Segmented,
+  Skeleton, Empty, Badge, Grid, Alert,
 } from "antd";
 import {
   SearchOutlined, RobotOutlined, FireOutlined, MessageOutlined,
@@ -35,7 +35,6 @@ function SearchPage() {
   const [xinkeOnly, setXinkeOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [submittedQuery, setSubmittedQuery] = useState<Record<string, any>>({});
-  const [searchType, setSearchType] = useState<"advanced" | "ai">("advanced");
 
   const { data, isLoading } = useQuery({
     queryKey: ["search", submittedQuery],
@@ -50,7 +49,6 @@ function SearchPage() {
   });
 
   const handleKeywordSearch = () => {
-    setSearchType("advanced");
     setSubmittedQuery({
       type: "advanced",
       params: { query, period, sentiment, risk_level: riskLevel, source, xinke_only: xinkeOnly, page },
@@ -59,7 +57,6 @@ function SearchPage() {
   };
 
   const handleAiSearch = () => {
-    setSearchType("ai");
     setSubmittedQuery({ type: "ai", query: aiQuery, page });
   };
 

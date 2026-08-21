@@ -7,11 +7,11 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Card, Button, Input, Typography, Space, Tag, List, Switch,
-  Modal, Form, Select, Empty, Skeleton, Popconfirm, message, Descriptions, Grid,
+  Modal, Form, Select, Empty, Skeleton, Popconfirm, message, Grid,
 } from "antd";
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, HistoryOutlined,
-  WarningOutlined, BellOutlined,
+  BellOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { fetchMyRules, createRule, updateRule, deleteRule, fetchRuleMatches } from "../api/client";
@@ -30,6 +30,7 @@ function RulesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<any>(null);
   const [historyRuleId, setHistoryRuleId] = useState<number | null>(null);
+  const [updatingRuleId, setUpdatingRuleId] = useState<number | null>(null);
 
   const { data: rules, isLoading } = useQuery({
     queryKey: ["my-rules"],
@@ -41,6 +42,7 @@ function RulesPage() {
     queryFn: () => fetchRuleMatches(historyRuleId!),
     enabled: !!historyRuleId,
   });
+  const historyItems = matchHistory?.items ?? [];
 
   const openCreate = () => {
     setEditingRule(null);
@@ -53,26 +55,45 @@ function RulesPage() {
   };
 
   const handleSave = async (values: any) => {
-    if (editingRule) {
-      await updateRule(editingRule.id, values);
-      message.success("规则已更新");
-    } else {
-      await createRule(values);
-      message.success("规则已创建");
+    try {
+      if (editingRule) {
+        await updateRule(editingRule.id, values);
+        message.success("规则已更新");
+      } else {
+        await createRule(values);
+        message.success("规则已创建");
+      }
+      setModalOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ["my-rules"] });
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "规则保存失败");
+      throw error;
     }
-    setModalOpen(false);
-    queryClient.invalidateQueries({ queryKey: ["my-rules"] });
   };
 
   const handleToggle = async (rule: any, enabled: boolean) => {
-    await updateRule(rule.id, { is_enabled: enabled });
-    queryClient.invalidateQueries({ queryKey: ["my-rules"] });
+    setUpdatingRuleId(rule.id);
+    try {
+      await updateRule(rule.id, { is_enabled: enabled });
+      await queryClient.invalidateQueries({ queryKey: ["my-rules"] });
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "规则状态更新失败");
+    } finally {
+      setUpdatingRuleId(null);
+    }
   };
 
   const handleDelete = async (ruleId: number) => {
-    await deleteRule(ruleId);
-    message.success("规则已删除");
-    queryClient.invalidateQueries({ queryKey: ["my-rules"] });
+    setUpdatingRuleId(ruleId);
+    try {
+      await deleteRule(ruleId);
+      message.success("规则已删除");
+      await queryClient.invalidateQueries({ queryKey: ["my-rules"] });
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "规则删除失败");
+    } finally {
+      setUpdatingRuleId(null);
+    }
   };
 
   return (
@@ -96,7 +117,9 @@ function RulesPage() {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
                 <div style={{ flex: 1 }}>
                   <Space>
-                    <Switch size="small" checked={rule.is_enabled} onChange={(v) => handleToggle(rule, v)} />
+                    <Switch size="small" checked={rule.is_enabled}
+                      loading={updatingRuleId === rule.id}
+                      onChange={(v) => handleToggle(rule, v)} />
                     <Text strong>{rule.name}</Text>
                     <Tag color={severityColors[rule.severity]}>{rule.severity}</Tag>
                   </Space>
@@ -123,7 +146,9 @@ function RulesPage() {
                   <Button size="small" icon={<EditOutlined />}
                     onClick={() => openEdit(rule)}>编辑</Button>
                   <Popconfirm title="确定删除?" onConfirm={() => handleDelete(rule.id)}>
-                    <Button size="small" danger icon={<DeleteOutlined />} />
+                    <Button size="small" danger icon={<DeleteOutlined />}
+                      loading={updatingRuleId === rule.id}
+                      aria-label={`删除规则 ${rule.name}`} />
                   </Popconfirm>
                 </Space>
               </div>
@@ -154,9 +179,9 @@ function RulesPage() {
         footer={null}
         width={700}
       >
-        {matchHistory?.items?.length > 0 ? (
+        {historyItems.length > 0 ? (
           <List
-            dataSource={matchHistory.items}
+            dataSource={historyItems}
             renderItem={(m: any) => (
               <List.Item>
                 <List.Item.Meta

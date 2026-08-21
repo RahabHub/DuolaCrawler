@@ -16,7 +16,11 @@ from app.config import settings
 from app.models.post import Post
 from app.models.alert import AlertRule, Alert
 from app.utils.keywords import RISK_KEYWORD_MAP
-from app.services.email import send_email, build_alert_email_html
+from app.services.email import (
+    build_alert_digest_email_html,
+    send_email,
+)
+from app.services.notification_policy import select_alerts_for_notification
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +158,8 @@ async def send_alert_emails(
     db: AsyncSession,
     alerts: list[Alert],
     fallback_email: str = "",
+    now: datetime | None = None,
+    include_system_alerts: bool = True,
 ) -> int:
     """
     为告警列表发送邮件通知。
@@ -164,7 +170,12 @@ async def send_alert_emails(
 
     # 查所有填写了邮箱的用户
     r = await db.execute(
-        select(User).where(User.email.isnot(None), User.email != "", User.is_active == True)
+        select(User).where(
+            User.email.isnot(None),
+            User.email != "",
+            User.is_active == True,
+            User.role.in_({"admin", "analyst"}),
+        )
     )
     email_users = r.scalars().all()
     recipients = [u.email for u in email_users if u.email]
@@ -175,41 +186,75 @@ async def send_alert_emails(
     if not recipients:
         return 0
 
-    sent = 0
-    for alert in alerts:
-        if alert.severity not in ("critical", "high"):
-            continue
-
-        post = None
-        if alert.post_id:
-            post = await db.get(Post, alert.post_id)
-        post_content = post.name[:500] if post and post.name else "(帖子已删除)"
-        post_nickname = post.nickname if post else "未知"
-        post_time = post.createtime.strftime("%Y-%m-%d %H:%M") if post and post.createtime else "未知"
-
-        html = build_alert_email_html(
-            alert_title=alert.title,
-            severity=alert.severity,
-            severity_label=SEVERITY_LABELS.get(alert.severity, "未知"),
-            post_content=post_content,
-            post_nickname=post_nickname,
-            post_time=post_time,
-            post_id=alert.post_id or 0,
-            reason=alert.description or "",
+    current = now or datetime.now()
+    pending_filters = [
+        Alert.email_sent == False,
+        Alert.severity.in_(["critical", "high", "medium"]),
+    ]
+    if not include_system_alerts:
+        pending_filters.append(Alert.rule_id.is_(None))
+    pending_result = await db.execute(
+        select(Alert).where(*pending_filters).order_by(Alert.triggered_at.asc())
+    )
+    candidates = {alert.id: alert for alert in pending_result.scalars().all()}
+    candidates.update({
+        alert.id: alert
+        for alert in alerts
+        if alert.id is not None
+        and (include_system_alerts or alert.rule_id is None)
+    })
+    last_high_sent_at = await db.scalar(
+        select(func.max(Alert.email_sent_at)).where(
+            Alert.severity == "high",
+            Alert.email_sent == True,
         )
+    )
+    last_medium_sent_at = await db.scalar(
+        select(func.max(Alert.email_sent_at)).where(
+            Alert.severity == "medium",
+            Alert.email_sent == True,
+        )
+    )
+    selected = select_alerts_for_notification(
+        list(candidates.values()),
+        last_high_sent_at=last_high_sent_at,
+        last_medium_sent_at=last_medium_sent_at,
+        now=current,
+    )
+    if not selected:
+        return 0
 
-        for recipient in recipients:
-            success = await send_email(
-                to_email=recipient,
-                subject=f"[{SEVERITY_LABELS.get(alert.severity, '')}] {alert.title}",
-                body_html=html,
-            )
-            if success:
-                alert.email_sent = True
-                alert.email_sent_at = datetime.now()
-                sent += 1
+    digest_items = []
+    for alert in selected:
+        post = await db.get(Post, alert.post_id) if alert.post_id else None
+        digest_items.append({
+            "severity_label": SEVERITY_LABELS.get(alert.severity, "关注"),
+            "title": alert.title,
+            "reason": alert.description or "",
+            "content": post.name if post and post.name else "(原帖已不可见)",
+            "post_id": alert.post_id or 0,
+        })
+    html = build_alert_digest_email_html(digest_items)
+    if any(alert.severity == "critical" for alert in selected):
+        subject_prefix = "严重风险"
+    elif any(alert.severity == "high" for alert in selected):
+        subject_prefix = "高风险摘要"
+    else:
+        subject_prefix = "中风险摘要"
 
-    if sent > 0:
+    sent = 0
+    for recipient in recipients:
+        success = await send_email(
+            to_email=recipient,
+            subject=f"[{subject_prefix}] {len(selected)} 条舆情需要关注",
+            body_html=html,
+        )
+        sent += int(success)
+
+    if sent:
+        for alert in selected:
+            alert.email_sent = True
+            alert.email_sent_at = current
         await db.commit()
 
     return sent
@@ -221,7 +266,7 @@ async def send_alert_emails(
 
 async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
     """评估用户自定义规则: 关键词 + AI 风险分类双重检测。"""
-    from app.models.monitor import UserMonitorRule, RuleMatchRecord
+    from app.models.monitor import UserMonitorRule
 
     r = await db.execute(
         select(UserMonitorRule).where(UserMonitorRule.is_enabled == True)
@@ -255,33 +300,72 @@ async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
         if not match_keywords and not ai_match:
             continue
 
-        reason_parts = []
-        if match_keywords:
-            reason_parts.append(f"命中关键词: {', '.join(match_keywords)}")
-        if ai_match:
-            reason_parts.append(f"AI风险匹配: {post.risk_summary}")
-
-        alert = Alert(
-            rule_id=None,
-            post_id=post.id,
-            title=f"[自定义规则] {rule.name}",
-            description=f"触发用户「{rule.name}」监测规则\n{'；'.join(reason_parts)}\n内容: {content[:200]}",
-            severity=rule.severity,
-            status="new",
-            triggered_at=datetime.now(),
+        alert = await ensure_user_rule_alert(
+            db,
+            rule,
+            post,
+            {
+                "matched_keywords": match_keywords,
+                "ai_match": ai_match,
+            },
         )
-        db.add(alert)
-        triggered.append(alert)
-
-        match_record = RuleMatchRecord(
-            rule_id=rule.id,
-            post_id=post.id,
-            matched_keywords=match_keywords or None,
-            ai_judgment={"risk_level": post.risk_level, "summary": post.risk_summary} if ai_match else None,
-        )
-        db.add(match_record)
+        if alert is not None:
+            triggered.append(alert)
 
     return triggered
+
+
+async def ensure_user_rule_alert(
+    db: AsyncSession,
+    rule,
+    post: Post,
+    judgment: dict,
+) -> Alert | None:
+    """幂等创建用户规则匹配及其告警；已记录时返回 ``None``。"""
+    from app.models.monitor import RuleMatchRecord
+
+    existing = await db.execute(
+        select(RuleMatchRecord.id).where(
+            RuleMatchRecord.rule_id == rule.id,
+            RuleMatchRecord.post_id == post.id,
+        )
+    )
+    if existing.scalar_one_or_none() is not None:
+        return None
+
+    matched_keywords = judgment.get("matched_keywords") or []
+    ai_match = bool(judgment.get("ai_match"))
+    reason_parts = []
+    if matched_keywords:
+        reason_parts.append(f"命中关键词: {', '.join(matched_keywords)}")
+    if ai_match:
+        reason_parts.append(f"AI风险匹配: {post.risk_summary}")
+
+    alert = Alert(
+        rule_id=None,
+        post_id=post.id,
+        title=f"[自定义规则] {rule.name}",
+        description=(
+            f"触发用户「{rule.name}」监测规则\n"
+            f"{'；'.join(reason_parts)}\n内容: {(post.name or '')[:200]}"
+        ),
+        severity=rule.severity,
+        status="new",
+        triggered_at=datetime.now(),
+    )
+    db.add_all([
+        alert,
+        RuleMatchRecord(
+            rule_id=rule.id,
+            post_id=post.id,
+            matched_keywords=matched_keywords or None,
+            ai_judgment={
+                "risk_level": post.risk_level,
+                "summary": post.risk_summary,
+            } if ai_match else None,
+        ),
+    ])
+    return alert
 
 
 async def seed_default_rules(db: AsyncSession):

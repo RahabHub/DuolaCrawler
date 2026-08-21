@@ -4,6 +4,7 @@
 
 # ── Python ──
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *.egg-info/
 dist/
@@ -17,12 +18,19 @@ venv/
 .env
 *.env.local
 *.env.production
+!frontend/.env.production
 
 # ── 爬取数据 (不提交实际数据) ──
 backend/reports/
+backend/backups/
 backend/static/images/
 *.db
 *.sqlite
+
+# ── 文档与运行状态 ──
+*.docx
+~$*.docx
+backend/celerybeat-schedule*
 
 # ── IDE / 编辑器 ──
 .idea/
@@ -55,4 +63,4 @@ CLAUDE.md
 # ── 其他 ──
 duola_crawler.py
 REVERSE_ENGINEERING.md
-test_*.py
+/test_*.py

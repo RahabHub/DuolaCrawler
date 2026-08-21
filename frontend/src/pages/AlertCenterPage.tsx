@@ -1,133 +1,123 @@
 /**
- * 告警中心 — 告警列表、严重程度筛选、状态管理。
+ * 告警处置台 — 默认只展示真正需要人工介入的事件。
  * Author: Rahab
  */
 
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Card, Tag, Space, Typography, List, Select, Button, Skeleton, Empty, message,
-} from "antd";
-import dayjs from "dayjs";
-import { fetchAlerts, request } from "../api/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Empty, Pagination, Segmented, Skeleton, Space, Statistic, Typography, message } from "antd";
+import { CheckCircleOutlined, ClockCircleOutlined, RadarChartOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
+import { useSearchParams } from "react-router-dom";
 
-const { Text } = Typography;
+import EventAlertCard from "../components/EventAlertCard";
+import { fetchEventAlerts, fetchMe, updateEventAlert } from "../api/client";
 
-const severityColors: Record<string, string> = {
-  critical: "#e74c3c", high: "#e67e22", medium: "#f1c40f", low: "#3498db",
-};
-const severityLabels: Record<string, string> = {
-  critical: "严重", high: "高", medium: "中", low: "低",
-};
-const statusLabels: Record<string, string> = {
-  new: "未处理", acknowledged: "已确认", resolved: "已解决", false_positive: "误报",
-};
+const { Paragraph, Text, Title } = Typography;
 
-function AlertCenterPage() {
-  const [status, setStatus] = useState<string>("new");
-  const [severity, setSeverity] = useState<string>("");
+export default function AlertCenterPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const view = searchParams.get("view") === "all" ? "all" : "attention";
+  const page = Math.max(Number(searchParams.get("page")) || 1, 1);
+  const [busyId, setBusyId] = useState<number | null>(null);
   const queryClient = useQueryClient();
-
-  const { data, isLoading } = useQuery({
-    queryKey: ["alerts", status, severity],
-    queryFn: () => fetchAlerts({ status, severity, page: "1", page_size: "50" }),
-    refetchInterval: 30000,
+  const userQuery = useQuery({ queryKey: ["me"], queryFn: fetchMe });
+  const query = useQuery({
+    queryKey: ["event-alerts", view, page],
+    queryFn: () => fetchEventAlerts({
+      attention_only: true,
+      page,
+      page_size: 20,
+      ...(view === "all" ? { attention_only: false } : {}),
+    }),
+    refetchInterval: 60_000,
   });
+  const criticalQuery = useQuery({
+    queryKey: ["event-alerts", "critical-total"],
+    queryFn: () => fetchEventAlerts({
+      attention_only: true,
+      severity: "critical",
+      page: 1,
+      page_size: 1,
+    }),
+    refetchInterval: 60_000,
+  });
+  const mutation = useMutation({
+    mutationFn: ({ id, status }: { id: number; status: string }) => {
+      setBusyId(id);
+      return updateEventAlert(id, { status });
+    },
+    onSuccess: async () => {
+      message.success("处置状态已更新");
+      await queryClient.invalidateQueries({ queryKey: ["event-alerts"] });
+    },
+    onError: (error: Error) => message.error(error.message || "更新失败"),
+    onSettled: () => setBusyId(null),
+  });
+  const canManage = ["admin", "analyst"].includes(userQuery.data?.role || "");
+  const criticalCount = criticalQuery.data?.total || 0;
 
-  const handleUpdateStatus = async (alertId: number, newStatus: string) => {
-    try {
-      await request(`/api/v1/alerts/${alertId}?status=${newStatus}`, { method: "PUT" });
-      message.success("状态已更新");
-      queryClient.invalidateQueries({ queryKey: ["alerts"] });
-    } catch {
-      message.error("更新失败");
-    }
+  const setView = (nextView: string) => {
+    setSearchParams(nextView === "all" ? { view: "all" } : {});
+  };
+  const setPage = (nextPage: number) => {
+    const next = new URLSearchParams(searchParams);
+    if (nextPage === 1) next.delete("page");
+    else next.set("page", String(nextPage));
+    setSearchParams(next);
   };
 
   return (
-    <div>
-      <Typography.Title level={3}>告警中心</Typography.Title>
+    <section className="workspace-page" aria-labelledby="alert-desk-title">
+      <header className="page-heading">
+        <div>
+          <Text className="page-eyebrow">LOW-TOUCH OPERATIONS · 低值守运行</Text>
+          <Title id="alert-desk-title" level={2}>告警处置台</Title>
+          <Paragraph>系统自动监测普通变化，仅把严重或高风险且尚未结束的事件交给你。</Paragraph>
+        </div>
+        <Segmented value={view} onChange={setView} options={[
+          { label: "需要关注", value: "attention" },
+          { label: "全部记录", value: "all" },
+        ]} />
+      </header>
 
-      <Space style={{ marginBottom: 16 }}>
-        <Select
-          value={status}
-          onChange={setStatus}
-          style={{ width: 120 }}
-          options={[
-            { label: "未处理", value: "new" },
-            { label: "已确认", value: "acknowledged" },
-            { label: "已解决", value: "resolved" },
-            { label: "全部", value: "" },
-          ]}
-        />
-        <Select
-          placeholder="严重程度"
-          value={severity || undefined}
-          onChange={(v) => setSeverity(v || "")}
-          allowClear
-          style={{ width: 120 }}
-          options={[
-            { label: "严重", value: "critical" },
-            { label: "高", value: "high" },
-            { label: "中", value: "medium" },
-            { label: "低", value: "low" },
-          ]}
-        />
-      </Space>
+      <div className="operations-strip" aria-label="当前工作量">
+        <Statistic title="需要人工查看" value={query.data?.total || 0} prefix={<ClockCircleOutlined />} />
+        <Statistic title="需要立即决策" value={criticalCount} prefix={<RadarChartOutlined />} />
+        <Statistic title="普通变化" value="自动处理" prefix={<SafetyCertificateOutlined />} />
+        <Statistic title="巡检方式" value="每分钟刷新" prefix={<CheckCircleOutlined />} />
+      </div>
 
-      {isLoading ? (
-        <Skeleton active />
-      ) : data && data.items.length > 0 ? (
-        <List
-          dataSource={data.items}
-          renderItem={(alert: any) => (
-            <Card style={{ marginBottom: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <div style={{ flex: 1 }}>
-                  <Space>
-                    <Tag color={severityColors[alert.severity]}>
-                      {severityLabels[alert.severity]}
-                    </Tag>
-                    <Tag>{statusLabels[alert.status]}</Tag>
-                    {alert.email_sent && <Tag color="green">已发邮件</Tag>}
-                  </Space>
-                  <Text strong style={{ display: "block", marginTop: 8 }}>
-                    {alert.title}
-                  </Text>
-                  {alert.post_title && (
-                    <Text type="secondary" style={{ display: "block", marginTop: 4 }}>
-                      帖子: {alert.post_title?.slice(0, 100)}
-                    </Text>
-                  )}
-                  <Text type="secondary">
-                    {dayjs(alert.triggered_at).format("MM-DD HH:mm")}
-                    {alert.post_nickname ? ` · ${alert.post_nickname}` : ""}
-                  </Text>
-                </div>
-                <Space>
-                  {alert.status === "new" && (
-                    <Button size="small" onClick={() => handleUpdateStatus(alert.id, "acknowledged")}>
-                      确认
-                    </Button>
-                  )}
-                  {(alert.status === "new" || alert.status === "acknowledged") && (
-                    <Button size="small" onClick={() => handleUpdateStatus(alert.id, "resolved")}>
-                      解决
-                    </Button>
-                  )}
-                  <Button size="small" onClick={() => handleUpdateStatus(alert.id, "false_positive")}>
-                    误报
-                  </Button>
-                </Space>
-              </div>
-            </Card>
-          )}
-        />
-      ) : (
-        <Empty description="暂无告警" />
+      {!canManage && !userQuery.isLoading && (
+        <Alert type="info" showIcon message="当前账号为只读模式"
+          description="你可以查看事件和证据，处置状态由管理员或分析员更新。" />
       )}
-    </div>
+      {query.isError && (
+        <Alert type="error" showIcon message="告警队列加载失败"
+          description="系统不会因此丢失告警记录，请稍后重试。"
+          action={<Button onClick={() => query.refetch()}>重新加载</Button>} />
+      )}
+
+      <div className="alert-work-list" aria-live="polite">
+        {query.isLoading ? (
+          <Skeleton active paragraph={{ rows: 10 }} />
+        ) : query.data?.items.length ? (
+          query.data.items.map((alert) => (
+            <EventAlertCard key={alert.id} alert={alert} canManage={canManage}
+              busy={busyId === alert.id}
+              onStatusChange={(id, status) => mutation.mutate({ id, status })} />
+          ))
+        ) : !query.isError ? (
+          <Empty image={<CheckCircleOutlined className="empty-signal-icon" />}
+            description={<Space direction="vertical" size={2}>
+              <Text strong>当前不需要人工处理</Text>
+              <Text type="secondary">系统会继续自动采集、归并和监测风险变化。</Text>
+            </Space>} />
+        ) : null}
+      </div>
+      {(query.data?.total || 0) > 20 && (
+        <Pagination current={page} total={query.data?.total || 0} pageSize={20}
+          showSizeChanger={false} onChange={setPage} />
+      )}
+    </section>
   );
 }
-
-export default AlertCenterPage;

@@ -1,3 +1,8 @@
+/**
+ * 前端应用入口。
+ * Author: Rahab
+ */
+
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'

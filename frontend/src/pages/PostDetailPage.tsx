@@ -6,13 +6,13 @@
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Card, Typography, Tag, Space, Spin, Divider, List, Image, Empty, Button, Descriptions,
+  Card, Typography, Tag, Space, Spin, List, Image, Empty, Button, Descriptions,
 } from "antd";
 import { ArrowLeftOutlined, FireOutlined, MessageOutlined, LikeOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { fetchPostDetail } from "../api/client";
 
-const { Text, Paragraph, Title } = Typography;
+const { Text, Paragraph } = Typography;
 
 const sentimentColors: Record<string, string> = {
   positive: "#16a34a", negative: "#e74c3c", neutral: "#64748b", urgent: "#dc2626", unknown: "default",
@@ -114,10 +114,10 @@ function PostDetailPage() {
         <Card title="图片" style={{ marginTop: 16 }}>
           <Image.PreviewGroup>
             <Space wrap>
-              {(post.local_images || post.images || []).map((url: string, i: number) => {
-                const src = url.startsWith("static/")
-                  ? `http://localhost:8000/${url}`
-                  : url;
+                  {(post.local_images || post.images || []).map((url: string, i: number) => {
+                    const src = url.startsWith("static/")
+                      ? `/${url}`
+                      : url;
                 return <Image key={i} src={src} width={200} style={{ objectFit: "cover" }} />;
               })}
             </Space>

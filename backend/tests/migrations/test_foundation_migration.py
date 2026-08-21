@@ -1,0 +1,187 @@
+"""安全底座迁移测试。
+
+Author: Rahab
+"""
+
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, text
+
+from app.services.auth_tokens import digest_token
+
+
+def test_foundation_migration_creates_secure_user_columns(tmp_path: Path):
+    database_path = tmp_path / "empty.db"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{database_path.as_posix()}")
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(f"sqlite:///{database_path.as_posix()}")
+    columns = {column["name"] for column in inspect(engine).get_columns("users")}
+    assert {"token_hash", "token_prefix"}.issubset(columns)
+
+
+def test_foundation_migration_backfills_and_clears_legacy_tokens(tmp_path: Path):
+    database_path = tmp_path / "legacy.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64) NOT NULL UNIQUE,
+                nickname VARCHAR(100),
+                email VARCHAR(200),
+                role VARCHAR(20),
+                is_active BOOLEAN,
+                created_by INTEGER,
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+        """))
+        connection.execute(
+            text("INSERT INTO users (token, role, is_active) VALUES (:token, 'admin', 1)"),
+            {"token": "legacy-admin-token"},
+        )
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        row = connection.execute(
+            text("SELECT token, token_hash, token_prefix FROM users")
+        ).mappings().one()
+    assert row["token"] is None
+    assert row["token_hash"] == digest_token("legacy-admin-token")
+    assert row["token_prefix"] == "legacy-a..."
+
+
+def test_foundation_migration_adds_comment_checkpoints_to_existing_posts(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "legacy-posts.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE posts (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                createtime DATETIME NOT NULL,
+                commentsum INTEGER
+            )
+        """))
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    columns = {
+        column["name"] for column in inspect(engine).get_columns("posts")
+    }
+    assert {
+        "remote_comment_count",
+        "comments_last_checked_at",
+        "comments_last_reconciled_at",
+    }.issubset(columns)
+
+
+def test_report_delivery_migration_upgrades_existing_reports(tmp_path: Path):
+    database_path = tmp_path / "legacy-reports.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                report_type VARCHAR(20) NOT NULL,
+                period_start DATETIME NOT NULL,
+                period_end DATETIME NOT NULL,
+                title VARCHAR(200) NOT NULL,
+                email_sent INTEGER
+            )
+        """))
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    inspector = inspect(engine)
+    report_columns = {
+        column["name"] for column in inspector.get_columns("reports")
+    }
+    assert {
+        "period_key",
+        "version",
+        "content_format",
+        "generation_status",
+    }.issubset(report_columns)
+    assert "report_deliveries" in inspector.get_table_names()
+
+
+def test_conversation_migration_adds_event_memory_and_message_metadata(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "legacy-conversations.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title VARCHAR(200),
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE conversation_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                role VARCHAR(20) NOT NULL,
+                content TEXT NOT NULL,
+                created_at DATETIME
+            )
+        """))
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    inspector = inspect(engine)
+    conversation_columns = {
+        column["name"] for column in inspector.get_columns("conversations")
+    }
+    message_columns = {
+        column["name"]
+        for column in inspector.get_columns("conversation_messages")
+    }
+    assert {"event_id", "context_summary"}.issubset(conversation_columns)
+    assert "extra_data" in message_columns

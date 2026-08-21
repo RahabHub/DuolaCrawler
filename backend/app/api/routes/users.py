@@ -3,15 +3,19 @@
 Author: Rahab
 """
 
-import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, HTTPException, Header
-from sqlalchemy import select, func
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db, async_session_factory
+from app.database import get_db
 from app.models.user import User
+from app.services.auth_tokens import (
+    digest_token,
+    generate_token,
+    token_preview,
+)
 
 
 # ============================================================
@@ -20,15 +24,34 @@ from app.models.user import User
 
 async def get_current_user(
     x_auth_token: Optional[str] = Header(None),
+    duola_session: Optional[str] = Cookie(None),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """从请求头 X-Auth-Token 获取当前用户，无效 token 则抛出 401。"""
-    if not x_auth_token:
-        raise HTTPException(401, "缺少认证凭证，请在请求头中提供 X-Auth-Token")
+    """优先读取请求头，并兼容浏览器的 HttpOnly 会话 Cookie。"""
+    credential = x_auth_token or duola_session
+    if not credential:
+        raise HTTPException(401, "缺少认证凭证")
+    token_hash = digest_token(credential)
     r = await db.execute(
-        select(User).where(User.token == x_auth_token, User.is_active == True)
+        select(User).where(
+            User.token_hash == token_hash,
+            User.is_active == True,
+        )
     )
     user = r.scalar_one_or_none()
+    if not user:
+        legacy_result = await db.execute(
+            select(User).where(
+                User.token == credential,
+                User.is_active == True,
+            )
+        )
+        user = legacy_result.scalar_one_or_none()
+        if user:
+            user.token_hash = token_hash
+            user.token_prefix = token_preview(credential)
+            user.token = None
+            await db.commit()
     if not user:
         raise HTTPException(401, "无效的认证凭证")
     return user
@@ -40,6 +63,15 @@ async def require_admin(
     """要求管理员权限。"""
     if current_user.role != "admin":
         raise HTTPException(403, "需要管理员权限")
+    return current_user
+
+
+async def require_analyst(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """要求分析员或管理员权限。"""
+    if current_user.role not in {"admin", "analyst"}:
+        raise HTTPException(403, "需要分析员权限")
     return current_user
 
 
@@ -71,8 +103,12 @@ async def get_me(current_user: User = Depends(get_current_user)):
 
 @router.put("/update")
 async def update_me(
-    nickname: Optional[str] = Query(None),
-    email: Optional[str] = Query(None),
+    nickname: Optional[str] = Query(None, min_length=1, max_length=100),
+    email: Optional[str] = Query(
+        None,
+        max_length=200,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -107,8 +143,7 @@ async def list_users(
                 "role": u.role,
                 "is_active": u.is_active,
                 "created_at": u.created_at.isoformat() if u.created_at else None,
-                "token": u.token,
-                "token_preview": u.token[:8] + "..." if u.token else None,
+                "token_preview": u.token_prefix,
             }
             for u in users
         ],
@@ -117,14 +152,18 @@ async def list_users(
 
 @router.post("/create")
 async def create_user(
-    role: str = Query("user", description="admin / user"),
+    role: str = Query("viewer", description="admin / analyst / viewer"),
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """管理员生成新用户的邀请 token。"""
-    token = uuid.uuid4().hex
+    if role not in {"admin", "analyst", "viewer"}:
+        raise HTTPException(400, "不支持的用户角色")
+
+    token = generate_token()
     user = User(
-        token=token,
+        token_hash=digest_token(token),
+        token_prefix=token_preview(token),
         role=role,
         created_by=admin.id,
     )
@@ -190,22 +229,30 @@ async def get_audit_logs(
 # ============================================================
 
 async def seed_admin(db: AsyncSession):
-    """启动时确保存在管理员，并打印当前所有管理员 token。"""
-    r = await db.execute(select(func.count(User.id)))
-    if r.scalar() == 0:
-        admin_token = uuid.uuid4().hex
-        admin = User(
-            token=admin_token, nickname="管理员", role="admin",
-            email="330607200@qq.com",
-        )
-        db.add(admin)
-        await db.commit()
+    """确保系统至少存在一个启用的管理员。
 
-    r = await db.execute(
-        select(User).where(User.role == "admin", User.is_active == True)
+    仅在首次创建管理员时返回并输出原始凭证；后续启动无法从数据库
+    还原凭证，也不会重复泄露已有管理员身份信息。
+    """
+    result = await db.execute(
+        select(User.id).where(
+            User.role == "admin",
+            User.is_active == True,
+        ).limit(1)
     )
-    admins = r.scalars().all()
-    print(f"\n{'='*60}")
-    for a in admins:
-        print(f"  管理员: {a.nickname or '未命名'}  |  Token: {a.token}")
-    print(f"{'='*60}\n")
+    if result.scalar_one_or_none() is not None:
+        return None
+
+    admin_token = generate_token()
+    admin = User(
+        token_hash=digest_token(admin_token),
+        token_prefix=token_preview(admin_token),
+        nickname="管理员",
+        role="admin",
+    )
+    db.add(admin)
+    await db.commit()
+
+    print("\n系统已创建初始管理员，登录凭证仅显示本次：")
+    print(admin_token)
+    return admin_token

@@ -1,5 +1,5 @@
 /**
- * 报告中心 — 周报/月报列表、详情查看、下载、手动生成。
+ * 报告中心 — 日报、事件周报与月报的统一查阅入口。
  * Author: Rahab
  */
 
@@ -10,16 +10,31 @@ import {
 } from "antd";
 import {
   FileTextOutlined, DownloadOutlined, ReloadOutlined,
-  MailOutlined, CalendarOutlined, BarChartOutlined,
+  MailOutlined, CalendarOutlined, BarChartOutlined, WarningOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { fetchReports, fetchReportDetail, generateReport } from "../api/client";
+import {
+  downloadAuthenticated,
+  fetchReports,
+  fetchReportDetail,
+  generateReport,
+} from "../api/client";
 import type { ReportItem } from "../api/client";
 
-const { Text, Title, Paragraph } = Typography;
+const { Text, Title } = Typography;
 const { useBreakpoint } = Grid;
+
+const REPORT_META = {
+  daily: { label: "日报", color: "cyan" },
+  weekly: { label: "周报", color: "blue" },
+  monthly: { label: "月报", color: "purple" },
+} as const;
+
+function getReportMeta(reportType: string) {
+  return REPORT_META[reportType as keyof typeof REPORT_META] ?? REPORT_META.weekly;
+}
 
 function ReportsPage() {
   const screens = useBreakpoint();
@@ -27,10 +42,11 @@ function ReportsPage() {
   const [reportType, setReportType] = useState<string>("weekly");
   const [detailId, setDetailId] = useState<number | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [page, setPage] = useState(1);
 
   const { data, isLoading } = useQuery({
-    queryKey: ["reports", reportType],
-    queryFn: () => fetchReports(reportType),
+    queryKey: ["reports", reportType, page],
+    queryFn: () => fetchReports(reportType, page),
   });
 
   const { data: detail, isLoading: detailLoading } = useQuery({
@@ -40,10 +56,11 @@ function ReportsPage() {
   });
 
   const handleGenerate = async () => {
+    if (reportType === "daily") return;
     setGenerating(true);
     try {
-      const r = await generateReport(reportType);
-      message.success(`报告已生成: ${r.title}`);
+      await generateReport(reportType);
+      message.success("生成任务已提交，完成后会出现在列表中");
       queryClient.invalidateQueries({ queryKey: ["reports"] });
     } catch {
       message.error("生成失败，请重试");
@@ -52,12 +69,18 @@ function ReportsPage() {
     }
   };
 
-  const handleDownload = (reportId: number, fmt: "docx" | "pdf") => {
-    const token = localStorage.getItem("duola_token");
-    window.open(
-      `http://localhost:8000/api/v1/reports/${reportId}/download/${fmt}`,
-      "_blank"
-    );
+  const handleDownload = async (
+    reportId: number,
+    fmt: "docx" | "pdf",
+  ) => {
+    try {
+      await downloadAuthenticated(
+        `/api/v1/reports/${reportId}/download/${fmt}`,
+        `舆情报告-${reportId}.${fmt}`,
+      );
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "下载失败");
+    }
   };
 
   return (
@@ -69,25 +92,31 @@ function ReportsPage() {
         <Space>
           <Segmented
             value={reportType}
-            onChange={(v) => setReportType(v as string)}
+            onChange={(v) => {
+              setReportType(v as string);
+              setPage(1);
+            }}
             options={[
+              { label: "日报", value: "daily" },
               { label: "周报", value: "weekly" },
               { label: "月报", value: "monthly" },
             ]}
           />
-          <Button
-            type="primary"
-            icon={<ReloadOutlined />}
-            onClick={handleGenerate}
-            loading={generating}
-          >
-            生成{reportType === "weekly" ? "周报" : "月报"}
-          </Button>
+          {reportType !== "daily" ? (
+            <Button
+              type="primary"
+              icon={<ReloadOutlined />}
+              onClick={handleGenerate}
+              loading={generating}
+            >
+              生成{getReportMeta(reportType).label}
+            </Button>
+          ) : null}
         </Space>
       </div>
 
       <Text type="secondary" style={{ display: "block", marginBottom: 16 }}>
-        周报每周一 08:00 自动生成，月报每月 1 日 08:00 自动生成。也可随时手动触发生成。
+        日报每天 08:15 汇总前一日重点，周报和月报按周期自动生成；投递失败会由后台任务继续重试。
       </Text>
 
       {isLoading ? (
@@ -95,7 +124,13 @@ function ReportsPage() {
       ) : data && data.items.length > 0 ? (
         <List
           dataSource={data.items}
-          pagination={{ pageSize: 10, total: data.total }}
+          pagination={{
+            current: page,
+            pageSize: 10,
+            total: data.total,
+            onChange: setPage,
+            showSizeChanger: false,
+          }}
           renderItem={(r: ReportItem) => (
             <Card
               hoverable
@@ -104,16 +139,33 @@ function ReportsPage() {
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
                 <div style={{ flex: 1 }}>
-                  <Space>
-                    <Tag color={r.report_type === "weekly" ? "blue" : "purple"}>
-                      {r.report_type === "weekly" ? "周报" : "月报"}
+                  <Space size={[4, 6]} wrap>
+                    <Tag color={getReportMeta(r.report_type).color}>
+                      {getReportMeta(r.report_type).label}
                     </Tag>
-                    {r.email_sent ? <Tag color="green" icon={<MailOutlined />}>已发送</Tag> : null}
+                    <Tag>v{r.version}</Tag>
+                    {r.event_count > 0 ? (
+                      <Tag icon={<BarChartOutlined />}>{r.event_count} 个事件</Tag>
+                    ) : null}
+                    {r.attention_event_count > 0 ? (
+                      <Tag color="orange" icon={<WarningOutlined />}>
+                        {r.attention_event_count} 个需关注
+                      </Tag>
+                    ) : null}
+                    {r.delivery.failed > 0 ? (
+                      <Tag color="red" icon={<MailOutlined />}>
+                        {r.delivery.failed} 个投递待重试
+                      </Tag>
+                    ) : r.delivery.sent > 0 ? (
+                      <Tag color="green" icon={<MailOutlined />}>
+                        已发送 {r.delivery.sent}
+                      </Tag>
+                    ) : null}
                   </Space>
                   <Text strong style={{ display: "block", marginTop: 4 }}>{r.title}</Text>
                   <Text type="secondary">{r.summary?.slice(0, 120)}</Text>
                   <div style={{ marginTop: 4 }}>
-                    <Space size="small">
+                    <Space size="small" wrap>
                       <CalendarOutlined />
                       <Text type="secondary" style={{ fontSize: 12 }}>
                         {r.period_start?.slice(0, 10)} ~ {r.period_end?.slice(0, 10)}
@@ -124,19 +176,23 @@ function ReportsPage() {
                     </Space>
                   </div>
                 </div>
-                <Space onClick={(e) => e.stopPropagation()}>
-                  <Button size="small" icon={<DownloadOutlined />}
-                    onClick={() => handleDownload(r.id, "docx")}>Word</Button>
-                </Space>
+                {r.report_type !== "daily" ? (
+                  <Space onClick={(e) => e.stopPropagation()}>
+                    <Button size="small" icon={<DownloadOutlined />}
+                      onClick={() => handleDownload(r.id, "docx")}>Word</Button>
+                  </Space>
+                ) : null}
               </div>
             </Card>
           )}
         />
       ) : (
-        <Empty description={`暂无${reportType === "weekly" ? "周报" : "月报"}`}>
-          <Button type="primary" onClick={handleGenerate} loading={generating}>
-            立即生成
-          </Button>
+        <Empty description={`暂无${getReportMeta(reportType).label}`}>
+          {reportType !== "daily" ? (
+            <Button type="primary" onClick={handleGenerate} loading={generating}>
+              立即生成
+            </Button>
+          ) : null}
         </Empty>
       )}
 
@@ -146,8 +202,10 @@ function ReportsPage() {
         open={!!detailId}
         onCancel={() => setDetailId(null)}
         footer={detail ? [
-          <Button key="word" icon={<DownloadOutlined />}
-            onClick={() => handleDownload(detail.id, "docx")}>下载 Word</Button>,
+          ...(detail.report_type !== "daily" ? [
+            <Button key="word" icon={<DownloadOutlined />}
+              onClick={() => handleDownload(detail.id, "docx")}>下载 Word</Button>,
+          ] : []),
           <Button key="close" type="primary" onClick={() => setDetailId(null)}>关闭</Button>,
         ] : null}
         width={800}
@@ -159,24 +217,37 @@ function ReportsPage() {
           <div>
             <Descriptions size="small" column={2} style={{ marginBottom: 16 }}>
               <Descriptions.Item label="类型">
-                <Tag>{detail.stats?.report_type === "monthly" ? "月报" : "周报"}</Tag>
+                <Tag color={getReportMeta(detail.report_type).color}>
+                  {getReportMeta(detail.report_type).label}
+                </Tag>
               </Descriptions.Item>
+              <Descriptions.Item label="报告版本">v{detail.version}</Descriptions.Item>
               <Descriptions.Item label="生成时间">
                 {dayjs(detail.generated_at).format("YYYY-MM-DD HH:mm")}
+              </Descriptions.Item>
+              <Descriptions.Item label="投递状态">
+                {detail.delivery.failed > 0 ? (
+                  <Text type="danger">{detail.delivery.failed} 个失败，系统将自动重试</Text>
+                ) : detail.delivery.sent > 0 ? (
+                  <Text type="success">已送达 {detail.delivery.sent} 人</Text>
+                ) : "未配置收件人"}
               </Descriptions.Item>
             </Descriptions>
             {detail.stats && (
               <Card size="small" title={<><BarChartOutlined /> 关键数据</>} style={{ marginBottom: 16 }}>
-                <Descriptions size="small" column={3}>
-                  <Descriptions.Item label="总帖子">{detail.stats.total_posts}</Descriptions.Item>
-                  <Descriptions.Item label="信科院">{detail.stats.xinke_posts}</Descriptions.Item>
-                  <Descriptions.Item label="告警">{detail.stats.alert_count}</Descriptions.Item>
+                <Descriptions size="small" column={screens.xs ? 2 : 4}>
+                  <Descriptions.Item label="事件">{detail.stats.event_count ?? 0}</Descriptions.Item>
+                  <Descriptions.Item label="重点事件">{detail.stats.attention_event_count ?? 0}</Descriptions.Item>
+                  <Descriptions.Item label="帖子">{detail.stats.total_posts ?? 0}</Descriptions.Item>
+                  <Descriptions.Item label="信科院">{detail.stats.xinke_posts ?? 0}</Descriptions.Item>
                 </Descriptions>
               </Card>
             )}
-            <Card size="small" title="摘要">
+            <Card size="small" title="报告正文">
               <div className="markdown-body" style={{ fontSize: 14, lineHeight: 1.7 }}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{detail.summary || ""}</ReactMarkdown>
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {detail.full_content || detail.summary || ""}
+                </ReactMarkdown>
               </div>
             </Card>
           </div>

@@ -55,6 +55,21 @@ class Post(Base):
     # 热度指标
     hot = Column(Float, default=0, comment="热度分")
     commentsum = Column(Integer, default=0, comment="评论数")
+    remote_comment_count = Column(
+        Integer,
+        nullable=True,
+        comment="最近一次从上游观测到的评论总数",
+    )
+    comments_last_checked_at = Column(
+        DateTime,
+        nullable=True,
+        comment="最近一次增量检查评论的时间",
+    )
+    comments_last_reconciled_at = Column(
+        DateTime,
+        nullable=True,
+        comment="最近一次确认本地评论数量一致的时间",
+    )
     zansum = Column(Integer, default=0, comment="点赞数")
     sharenum = Column(Integer, default=0, comment="分享数")
 

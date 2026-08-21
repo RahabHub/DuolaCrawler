@@ -6,9 +6,9 @@
 import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Card, Typography, Input, Button, Space, List, Tag, message, Descriptions, Divider, Popconfirm,
+  Card, Typography, Input, Button, Space, List, Tag, message, Popconfirm,
 } from "antd";
-import { PlusOutlined, CopyOutlined, StopOutlined } from "@ant-design/icons";
+import { PlusOutlined, StopOutlined } from "@ant-design/icons";
 import { fetchMe, updateMe, request } from "../api/client";
 
 const { Title, Text } = Typography;

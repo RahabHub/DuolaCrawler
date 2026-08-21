@@ -9,26 +9,37 @@ from sqlalchemy import (
     Column,
     DateTime,
     Enum,
+    ForeignKey,
     Index,
     Integer,
     String,
     Text,
     JSON,
     Float,
+    UniqueConstraint,
 )
+from sqlalchemy.orm import relationship
 
 from app.database import Base
 
 
 class Report(Base):
-    """AI 生成的周报/月报。"""
+    """每日简报与事件级周期报告。"""
 
     __tablename__ = "reports"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     report_type = Column(
-        String(20), nullable=False, comment="weekly / monthly"
+        String(20), nullable=False, comment="daily / weekly / monthly"
     )
+    period_key = Column(
+        String(30),
+        nullable=True,
+        comment="稳定周期标识，如 2026-W35 或 2026-08",
+    )
+    version = Column(Integer, default=1, nullable=False)
+    content_format = Column(String(30), default="event_markdown", nullable=False)
+    generation_status = Column(String(20), default="ready", nullable=False)
     period_start = Column(DateTime, nullable=False)
     period_end = Column(DateTime, nullable=False)
     title = Column(String(200), nullable=False)
@@ -38,8 +49,64 @@ class Report(Base):
     generated_at = Column(DateTime, default=datetime.now)
     email_sent = Column(Integer, default=0)
 
+    deliveries = relationship(
+        "ReportDelivery",
+        back_populates="report",
+        cascade="all, delete-orphan",
+    )
+
     __table_args__ = (
         Index("idx_reports_period", "report_type", "period_start"),
+        Index(
+            "idx_reports_version",
+            "report_type",
+            "period_key",
+            "version",
+            unique=True,
+        ),
+    )
+
+
+class ReportDelivery(Base):
+    """一份报告对一个收件人的独立投递状态。"""
+
+    __tablename__ = "report_deliveries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    report_id = Column(
+        Integer,
+        ForeignKey("reports.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    recipient_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    recipient_email = Column(String(200), nullable=False)
+    status = Column(String(20), default="pending", nullable=False)
+    attempt_count = Column(Integer, default=0, nullable=False)
+    last_attempt_at = Column(DateTime, nullable=True)
+    sent_at = Column(DateTime, nullable=True)
+    error_message = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+    updated_at = Column(
+        DateTime,
+        default=datetime.now,
+        onupdate=datetime.now,
+        nullable=False,
+    )
+
+    report = relationship("Report", back_populates="deliveries")
+    recipient = relationship("User", lazy="selectin")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "report_id",
+            "recipient_email",
+            name="uq_report_delivery_recipient",
+        ),
+        Index("idx_report_delivery_status", "status", "last_attempt_at"),
     )
 
 

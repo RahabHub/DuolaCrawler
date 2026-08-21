@@ -3,7 +3,7 @@
 Author: Rahab
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -17,6 +17,7 @@ from app.services.search import (
     execute_search,
     ai_search,
 )
+from app.services.date_ranges import parse_date_end, parse_date_start, period_bounds
 
 router = APIRouter(
     prefix="/api/v1/search",
@@ -47,19 +48,16 @@ async def advanced_search(
     """
     and_kw, or_kw = parse_keyword_query(query)
 
-    now = datetime.now()
-    period_map = {"today": timedelta(days=1), "week": timedelta(days=7), "month": timedelta(days=30)}
-    df = date_from
-    dt = date_to
-    if period in period_map:
-        df = (now - period_map[period]).strftime("%Y-%m-%d")
-        dt = now.strftime("%Y-%m-%d")
+    range_start = parse_date_start(date_from) if date_from else None
+    range_end = parse_date_end(date_to) if date_to else None
+    if period in {"today", "week", "month"}:
+        range_start, range_end = period_bounds(period)
 
     f = SearchFilter(
         keywords_and=and_kw,
         keywords_or=or_kw,
-        date_from=datetime.strptime(df, "%Y-%m-%d") if df else None,
-        date_to=datetime.strptime(dt, "%Y-%m-%d") if dt else None,
+        date_from=range_start,
+        date_to=range_end,
         sentiment=sentiment,
         risk_level=risk_level,
         topic_id=topic_id,

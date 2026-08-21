@@ -5,9 +5,11 @@
 
 :root {
   /* ── 品牌色 ── */
-  --color-primary: #1a56db;
-  --color-primary-hover: #1e40af;
-  --color-primary-bg: rgba(26, 86, 219, 0.08);
+  --color-primary: #087e8b;
+  --color-primary-hover: #066671;
+  --color-primary-bg: rgba(8, 126, 139, 0.08);
+  --color-ink-blue: #173b57;
+  --color-signal-blue: #2f5d8a;
 
   /* ── 语义色 ── */
   --color-risk-critical: #dc2626;
@@ -22,16 +24,16 @@
   --color-sentiment-urgent: #dc2626;
 
   /* ── 中性色 ── */
-  --color-app-bg: #f1f5f9;
+  --color-app-bg: #f3f6f7;
   --color-surface: #ffffff;
   --color-surface-hover: #f8fafc;
-  --color-sidebar-bg: #0f172a;
-  --color-sidebar-text: #94a3b8;
+  --color-sidebar-bg: #112b3d;
+  --color-sidebar-text: #a9bdc9;
   --color-sidebar-active: #1a56db;
-  --color-text-primary: #0f172a;
-  --color-text-secondary: #64748b;
+  --color-text-primary: #172b3a;
+  --color-text-secondary: #607586;
   --color-text-tertiary: #94a3b8;
-  --color-border: #e2e8f0;
+  --color-border: #dbe4e8;
   --color-border-light: #f1f5f9;
 
   /* ── 间距 (8dp rhythm) ── */
@@ -54,6 +56,6 @@
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.04);
 
   /* ── 字体 ── */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-sans: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", "Cascadia Code", Consolas, monospace;
 }

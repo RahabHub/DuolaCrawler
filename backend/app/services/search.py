@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.post import Post, Comment
 from app.services.llm import _chat
+from app.services.date_ranges import parse_date_end, parse_date_start, period_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -230,21 +231,19 @@ async def ai_search(
     # 构建 SearchFilter
     and_kw, or_kw = parse_keyword_query(filter_json.get("keywords", ""))
 
-    now = datetime.now()
-    period_map = {"today": timedelta(days=1), "week": timedelta(days=7), "month": timedelta(days=30)}
     date_from = None
-    if filter_json.get("period") in period_map:
-        date_from = now - period_map[filter_json["period"]]
+    date_to = None
+    if filter_json.get("period") in {"today", "week", "month"}:
+        date_from, date_to = period_bounds(filter_json["period"])
     if filter_json.get("date_from"):
         try:
-            date_from = datetime.strptime(filter_json["date_from"], "%Y-%m-%d")
+            date_from = parse_date_start(filter_json["date_from"])
         except ValueError:
             pass
 
-    date_to = None
     if filter_json.get("date_to"):
         try:
-            date_to = datetime.strptime(filter_json["date_to"], "%Y-%m-%d")
+            date_to = parse_date_end(filter_json["date_to"])
         except ValueError:
             pass
 

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.user import User
 from app.models.monitor import UserMonitorRule, RuleMatchRecord
-from app.api.routes.users import get_current_user
+from app.api.routes.users import get_current_user, require_admin, require_analyst
 
 router = APIRouter(
     prefix="/api/v1/rules",
@@ -59,7 +59,7 @@ async def create_rule(
     keywords: Optional[str] = Query(None, description="关键词, 逗号分隔"),
     semantic_rule: Optional[str] = Query(None, description="AI 语义规则描述"),
     severity: str = Query("medium", description="critical / high / medium / low"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: AsyncSession = Depends(get_db),
 ):
     """创建一条新的监测规则。"""
@@ -88,7 +88,7 @@ async def update_rule(
     semantic_rule: Optional[str] = Query(None),
     severity: Optional[str] = Query(None),
     is_enabled: Optional[bool] = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: AsyncSession = Depends(get_db),
 ):
     """更新规则。"""
@@ -117,7 +117,7 @@ async def update_rule(
 @router.delete("/{rule_id}")
 async def delete_rule(
     rule_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_analyst),
     db: AsyncSession = Depends(get_db),
 ):
     """删除规则。"""
@@ -180,9 +180,10 @@ async def get_rule_matches(
 
 @router.get("/active/all")
 async def get_all_active_rules(
+    _admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取所有启用的用户规则 (供内部告警引擎使用)。"""
+    """供管理员检查所有已启用的用户规则。"""
     r = await db.execute(
         select(UserMonitorRule).where(UserMonitorRule.is_enabled == True)
     )

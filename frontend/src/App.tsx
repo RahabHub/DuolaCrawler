@@ -3,30 +3,34 @@
  * Author: Rahab
  */
 
-import { useState, useEffect, Suspense } from "react";
+import { lazy, useState, useEffect, Suspense } from "react";
 import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography, Badge,
+  ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography,
 } from "antd";
 import {
   DashboardOutlined, UnorderedListOutlined, RobotOutlined,
   AlertOutlined, MenuFoldOutlined, MenuUnfoldOutlined, LogoutOutlined,
   UserOutlined, SettingOutlined, FileTextOutlined, SearchOutlined, BellOutlined,
+  NodeIndexOutlined,
 } from "@ant-design/icons";
 import zhCN from "antd/locale/zh_CN";
-import DashboardPage from "./pages/DashboardPage";
-import PostListPage from "./pages/PostListPage";
-import PostDetailPage from "./pages/PostDetailPage";
-import AgentChatPage from "./pages/AgentChatPage";
-import AlertCenterPage from "./pages/AlertCenterPage";
-import SettingsPage from "./pages/SettingsPage";
-import ReportsPage from "./pages/ReportsPage";
-import SearchPage from "./pages/SearchPage";
-import RulesPage from "./pages/RulesPage";
 import LoginPage from "./pages/LoginPage";
 import PageLoading from "./components/PageLoading";
-import { isLoggedIn, clearToken, fetchMe } from "./api/client";
+import { isLoggedIn, fetchMe, logout } from "./api/client";
+
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const EventCenterPage = lazy(() => import("./pages/EventCenterPage"));
+const EventDetailPage = lazy(() => import("./pages/EventDetailPage"));
+const PostListPage = lazy(() => import("./pages/PostListPage"));
+const PostDetailPage = lazy(() => import("./pages/PostDetailPage"));
+const AgentChatPage = lazy(() => import("./pages/AgentChatPage"));
+const AlertCenterPage = lazy(() => import("./pages/AlertCenterPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const ReportsPage = lazy(() => import("./pages/ReportsPage"));
+const SearchPage = lazy(() => import("./pages/SearchPage"));
+const RulesPage = lazy(() => import("./pages/RulesPage"));
 
 const queryClient = new QueryClient();
 const { Sider, Content } = Layout;
@@ -52,10 +56,15 @@ function AppLayout() {
     if (isLoggedIn()) fetchMe().then(u => setUserName(u.nickname || "用户")).catch(() => {});
   }, []);
 
-  const handleLogout = () => { clearToken(); queryClient.clear(); navigate("/login"); };
+  const handleLogout = async () => {
+    await logout();
+    queryClient.clear();
+    navigate("/login");
+  };
 
   const menuItems = [
-    { key: "/", icon: <DashboardOutlined />, label: <NavLink to="/">仪表盘</NavLink> },
+    { key: "/", icon: <DashboardOutlined />, label: <NavLink to="/">态势总览</NavLink> },
+    { key: "/events", icon: <NodeIndexOutlined />, label: <NavLink to="/events">事件中心</NavLink> },
     { key: "/posts", icon: <UnorderedListOutlined />, label: <NavLink to="/posts">帖子浏览</NavLink> },
     { key: "/search", icon: <SearchOutlined />, label: <NavLink to="/search">高级搜索</NavLink> },
     { key: "/agent", icon: <RobotOutlined />, label: <NavLink to="/agent">AI 助手</NavLink> },
@@ -88,11 +97,12 @@ function AppLayout() {
               background: "linear-gradient(135deg, #1a56db, #3b82f6)",
               display: "flex", alignItems: "center", justifyContent: "center",
               color: "#fff", fontWeight: 700, fontSize: 14, flexShrink: 0,
-            }}>D</div>
+            }}>信</div>
             {!collapsed && (
-              <span style={{ color: "#fff", fontWeight: 600, fontSize: 16, marginLeft: 10 }}>
-                哆啦舆情
-              </span>
+              <div style={{ marginLeft: 10, lineHeight: 1.2 }}>
+                <span style={{ color: "#fff", fontWeight: 650, fontSize: 15, display: "block" }}>舆情研判台</span>
+                <span style={{ color: "#87a4b8", fontSize: 10 }}>信息科学学院</span>
+              </div>
             )}
           </div>
 
@@ -132,7 +142,7 @@ function AppLayout() {
               <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
                 onClick={() => setCollapsed(!collapsed)}
                 style={{ color: "#fff" }} />
-              <span style={{ color: "#fff", fontWeight: 600, fontSize: 15 }}>哆啦舆情</span>
+              <span style={{ color: "#fff", fontWeight: 600, fontSize: 15 }}>信科舆情研判台</span>
             </Space>
             {userName && (
               <Dropdown menu={{ items: [{ key: "logout", icon: <LogoutOutlined />, label: "退出", onClick: handleLogout }] }}>
@@ -157,6 +167,7 @@ function AppLayout() {
                 onClick={() => setCollapsed(!collapsed)} />
               <Text type="secondary" style={{ fontSize: 13 }}>
                 {location.pathname === "/" && "仪表盘"}
+                {location.pathname.startsWith("/events") && "事件中心"}
                 {location.pathname.startsWith("/posts") && "帖子浏览"}
                 {location.pathname === "/search" && "高级搜索"}
                 {location.pathname === "/agent" && "AI 助手"}
@@ -207,6 +218,8 @@ function AppLayout() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/" element={<DashboardPage />} />
+              <Route path="/events" element={<EventCenterPage />} />
+              <Route path="/events/:id" element={<EventDetailPage />} />
               <Route path="/posts" element={<PostListPage />} />
               <Route path="/posts/:id" element={<PostDetailPage />} />
               <Route path="/search" element={<SearchPage />} />
@@ -230,11 +243,11 @@ function App() {
         locale={zhCN}
         theme={{
           token: {
-            colorPrimary: "#1a56db",
+            colorPrimary: "#087e8b",
             borderRadius: 6,
             fontFamily: "var(--font-sans)",
             colorBgContainer: "#ffffff",
-            colorBorder: "#e2e8f0",
+            colorBorder: "#dbe4e8",
           },
         }}
       >

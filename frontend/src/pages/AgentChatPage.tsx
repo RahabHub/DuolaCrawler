@@ -4,7 +4,7 @@
  */
 
 import { useState, useRef, useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Input, Button, Typography, Card, Space, Spin, Tag, Grid, List, Popconfirm } from "antd";
 import {
   SendOutlined, RobotOutlined, UserOutlined, BulbOutlined, ClearOutlined,
@@ -12,8 +12,10 @@ import {
 } from "@ant-design/icons";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   fetchAgentChat, fetchAgentSuggestions, fetchConversations, request,
+  type EventCitation,
 } from "../api/client";
 
 const { Text, Title } = Typography;
@@ -22,9 +24,15 @@ const { useBreakpoint } = Grid;
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  citations?: EventCitation[];
 }
 
 function AgentChatPage() {
+  const [searchParams] = useSearchParams();
+  const parsedEventId = Number(searchParams.get("event_id"));
+  const contextEventId = Number.isInteger(parsedEventId) && parsedEventId > 0
+    ? parsedEventId
+    : undefined;
   const [activeConvId, setActiveConvId] = useState<number | undefined>();
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: "assistant", content: "你好！我是哆啦舆情分析助手。试试问我问题吧 👇" },
@@ -33,7 +41,7 @@ function AgentChatPage() {
   const [loading, setLoading] = useState(false);
   const messagesEnd = useRef<HTMLDivElement>(null);
   const screens = useBreakpoint();
-  const queryClient = useQueryClient();
+  const requestSequence = useRef(0);
 
   const { data: conversations, refetch: refetchConvs } = useQuery({
     queryKey: ["conversations"],
@@ -49,11 +57,8 @@ function AgentChatPage() {
     messagesEnd.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // 加载历史对话
   const [error, setError] = useState<string | null>(null);
-  const inputRef = useRef<any>(null);
-
-  // 错误边界: 捕获未预期的渲染错误
+  // 监听窗口级运行时错误，向用户提供可恢复提示。
   useEffect(() => {
     const handler = (e: ErrorEvent) => {
       if (e.target === window && e.error) {
@@ -64,6 +69,12 @@ function AgentChatPage() {
     window.addEventListener("error", handler);
     return () => window.removeEventListener("error", handler);
   }, []);
+
+  const newChat = () => {
+    requestSequence.current += 1;
+    setActiveConvId(undefined);
+    setMessages([{ role: "assistant", content: "新对话开始。有什么想问的？" }]);
+  };
 
   if (error) {
     return (
@@ -78,11 +89,13 @@ function AgentChatPage() {
   }
 
   const loadConversation = async (convId: number) => {
+    const requestId = ++requestSequence.current;
     setActiveConvId(convId);
     try {
       const data = await request<{ messages: ChatMessage[]; title: string }>(
         `/api/v1/agent/conversations/${convId}`
       );
+      if (requestId !== requestSequence.current) return;
       if (data.messages.length > 0) {
         setMessages(data.messages);
       } else {
@@ -93,24 +106,26 @@ function AgentChatPage() {
     }
   };
 
-  // 新对话
-  const newChat = () => {
-    setActiveConvId(undefined);
-    setMessages([{ role: "assistant", content: "新对话开始。有什么想问的？" }]);
-  };
-
   const handleSend = async (msg?: string, retryCount = 0) => {
     const text = (msg || input).trim();
     if (!text || loading) return;
 
-    setMessages((prev) => [...prev, { role: "user", content: text }]);
+    if (retryCount === 0) {
+      setMessages((prev) => [...prev, { role: "user", content: text }]);
+    }
     setInput("");
     setLoading(true);
     setError(null);
+    const requestId = ++requestSequence.current;
 
     try {
-      const data = await fetchAgentChat(text, activeConvId);
-      setMessages((prev) => [...prev, { role: "assistant", content: data.reply }]);
+      const data = await fetchAgentChat(text, activeConvId, contextEventId);
+      if (requestId !== requestSequence.current) return;
+      setMessages((prev) => [...prev, {
+        role: "assistant",
+        content: data.reply,
+        citations: data.citations,
+      }]);
       if (!activeConvId && data.conversation_id) {
         setActiveConvId(data.conversation_id);
         refetchConvs();
@@ -120,7 +135,7 @@ function AgentChatPage() {
       if (retryCount < 2 && e.message?.includes("fetch")) {
         // 网络错误自动重试
         setMessages((prev) => [...prev, { role: "assistant", content: `请求失败，正在重试 (${retryCount + 1}/2)...` }]);
-        setTimeout(() => handleSend(undefined, retryCount + 1), 2000);
+        setTimeout(() => handleSend(text, retryCount + 1), 2000);
         return;
       }
       const errMsg = e.message?.includes("fetch") || e.message?.includes("Network")
@@ -181,7 +196,10 @@ function AgentChatPage() {
       {/* 右侧聊天区 */}
       <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-          <Title level={screens.xs ? 4 : 3} style={{ margin: 0 }}><RobotOutlined /> AI 助手</Title>
+          <Space>
+            <Title level={screens.xs ? 4 : 3} style={{ margin: 0 }}><RobotOutlined /> AI 助手</Title>
+            {contextEventId && <Tag color="cyan">事件 #{contextEventId} 证据模式</Tag>}
+          </Space>
           <Space>
             {screens.xs && <Button size="small" icon={<PlusOutlined />} onClick={newChat}>新对话</Button>}
             <Button size="small" icon={<ClearOutlined />} onClick={newChat}>清空</Button>
@@ -209,6 +227,16 @@ function AgentChatPage() {
                 {msg.role === "assistant" ? (
                   <div className="markdown-body" style={{ color: "#333", fontSize: 14, lineHeight: 1.7 }}>
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                    {msg.citations && msg.citations.length > 0 && (
+                      <Space wrap size={[8, 6]}>
+                        <Text type="secondary">引用证据：</Text>
+                        {msg.citations.slice(0, 6).map((citation) => (
+                          <Link to={citation.url} key={citation.post_id}>
+                            原帖 #{citation.post_id}
+                          </Link>
+                        ))}
+                      </Space>
+                    )}
                   </div>
                 ) : (
                   <Text style={{ color: "#fff", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{msg.content}</Text>

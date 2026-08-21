@@ -3,24 +3,45 @@
 Author: Rahab
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
+from redis import Redis
 from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.models.post import Post
 from app.models.alert import Alert
 from app.models.system import CrawlLog, HourlyTrend
+from app.services.system_health import get_system_health
 from app.api.routes.users import get_current_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/dashboard",
     tags=["仪表盘"],
     dependencies=[Depends(get_current_user)],
 )
+
+
+def _load_circuit_state():
+    """读取 Redis 熔断快照；Redis 短暂不可用时健康接口仍可降级返回。"""
+    from app.tasks.monitoring import get_monitoring_circuit_state
+
+    try:
+        redis_client = Redis.from_url(
+            settings.celery_broker_url,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+        )
+        return get_monitoring_circuit_state(redis_client)
+    except Exception:
+        return None
 
 
 @router.get("/summary")
@@ -124,6 +145,16 @@ async def dashboard_summary(
             "period": period,
         },
     }
+
+
+@router.get("/system-health")
+async def system_health(db: AsyncSession = Depends(get_db)):
+    """返回采集新鲜度、连续失败和熔断恢复时间。"""
+    health = await get_system_health(
+        db,
+        circuit=_load_circuit_state(),
+    )
+    return {"code": 0, "data": health}
 
 
 @router.get("/hot-posts")
@@ -334,7 +365,7 @@ async def _llm_filter_words(
     words: list[tuple[str, int]],
 ) -> list[tuple[str, int]]:
     """用 LLM 过滤无意义词。结果缓存 1 小时。"""
-    cache_key = hashlib.md5(
+    cache_key = hashlib.sha256(
         _json.dumps([w for w, _ in words[:40]], ensure_ascii=False).encode()
     ).hexdigest()
 
@@ -369,7 +400,7 @@ async def _llm_filter_words(
             _llm_word_cache[cache_key] = filtered
             _llm_cache_time[cache_key] = now
             return filtered
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("高频词智能过滤失败，使用原始结果: %s", exc)
 
     return words  # 降级: 返回原始数据

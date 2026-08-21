@@ -5,8 +5,9 @@ Author: Rahab
 
 import base64
 
-from Crypto.Cipher import AES
-from Crypto.Util.Padding import unpad
+# PyCryptodome 沿用 Crypto 命名空间，并非已经停止维护的 PyCrypto。
+from Crypto.Cipher import AES  # nosec B413
+from Crypto.Util.Padding import unpad  # nosec B413
 
 # AES-128-CBC, PKCS7 填充, 输出 Base64
 _AES_KEY = b"IVIVIV_LUYILAFEI"

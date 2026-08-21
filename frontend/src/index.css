@@ -1,4 +1,7 @@
-/* 哆啦舆情 — 全局样式 */
+/**
+ * 哆啦舆情全局样式。
+ * Author: Rahab
+ */
 @import "./tokens.css";
 
 body {
@@ -94,6 +97,84 @@ body {
 }
 .stat-card:hover { box-shadow: var(--shadow-md); }
 
+/* ── 事件研判工作区 ── */
+.workspace-page { max-width: 1180px; margin: 0 auto; }
+.page-heading, .event-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-xl);
+  margin-bottom: var(--space-xl);
+  padding-bottom: var(--space-lg);
+  border-bottom: 1px solid var(--color-border);
+}
+.page-heading h2, .event-hero h2 { margin: 4px 0 6px !important; letter-spacing: -0.03em; }
+.page-heading p, .event-hero p { margin: 0; color: var(--color-text-secondary); }
+.page-eyebrow {
+  color: var(--color-primary) !important;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.event-list { display: grid; gap: var(--space-md); margin-bottom: var(--space-xl); }
+.event-row { position: relative; overflow: hidden; cursor: pointer; box-shadow: none; }
+.event-row:hover { border-color: #a8c7cd !important; }
+.event-row__signal { position: absolute; inset: 0 auto 0 0; width: 5px; background: var(--color-primary); }
+.event-row__signal[data-risk="critical"] { background: var(--color-risk-critical); }
+.event-row__signal[data-risk="high"] { background: var(--color-risk-high); }
+.event-row__body { padding-left: var(--space-sm); }
+.event-row__body h4 { margin: 10px 0 4px; }
+.event-row__body p { margin-bottom: 10px; color: var(--color-text-secondary); }
+.event-row__meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.event-row__measures { display: grid; grid-template-columns: 52px minmax(100px, 1fr) 68px minmax(100px, 1fr); align-items: center; gap: 8px; max-width: 580px; margin-top: 10px; font-size: 12px; color: var(--color-text-secondary); }
+.event-hero { margin-top: var(--space-lg); }
+.signal-chart { margin: var(--space-lg) 0; border-top: 3px solid var(--color-primary) !important; }
+.timeline-panel { height: 100%; }
+.evidence-list { display: grid; gap: 0; }
+.evidence-item { padding: var(--space-lg) 0; border-bottom: 1px solid var(--color-border-light); }
+.evidence-item:first-child { padding-top: 0; }
+.evidence-item:last-child { border-bottom: 0; }
+.evidence-item p { margin: 8px 0; }
+.empty-signal-icon { font-size: 44px; color: var(--color-primary); }
+
+/* ── 低值守告警处置台 ── */
+.operations-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-md); margin-bottom: var(--space-lg); padding: var(--space-lg); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.operations-strip .ant-statistic:not(:last-child) { border-right: 1px solid var(--color-border-light); }
+.operations-strip .ant-statistic-content { font-size: 20px; }
+.operations-strip .ant-statistic-content-prefix { color: var(--color-primary); }
+.alert-work-list { display: grid; gap: var(--space-md); margin: var(--space-lg) 0; }
+.alert-work-item { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-xl); overflow: hidden; padding: var(--space-lg) var(--space-xl); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.alert-work-item__signal { position: absolute; inset: 0 auto 0 0; width: 5px; background: var(--color-risk-high); }
+.alert-work-item[data-workload="decision"] .alert-work-item__signal { background: var(--color-risk-critical); }
+.alert-work-item__content { min-width: 0; }
+.alert-work-item__content h4 { margin: 10px 0 4px; }
+.alert-work-item__content p { margin-bottom: 10px; color: var(--color-text-secondary); }
+.alert-work-item__facts { display: flex; flex-wrap: wrap; gap: var(--space-lg); margin-bottom: var(--space-sm); }
+.alert-work-item__actions { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: var(--space-sm); min-width: 112px; }
+.alert-work-item__actions .ant-btn { width: 100%; }
+
+/* ── 学院态势总览 ── */
+.situation-brief { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-lg); margin-bottom: var(--space-lg); padding: var(--space-xl); background: #edf7f5; border: 1px solid #b8dcd7; border-radius: var(--radius-md); }
+.situation-brief[data-attention="true"] { background: var(--color-risk-critical-bg); border-color: #fecaca; }
+.situation-brief__icon { display: grid; place-items: center; width: 48px; height: 48px; color: var(--color-primary); background: var(--color-surface); border-radius: 50%; font-size: 24px; }
+.situation-brief[data-attention="true"] .situation-brief__icon { color: var(--color-risk-critical); }
+.situation-brief h3 { margin: 3px 0 !important; }
+.situation-brief p { margin: 0; color: var(--color-text-secondary); }
+.situation-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-md); margin-bottom: var(--space-lg); }
+.situation-stats .ant-statistic { padding: var(--space-lg); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.situation-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr); gap: var(--space-md); margin-bottom: var(--space-md); }
+.attention-compact-list, .college-event-list { display: grid; }
+.attention-compact-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-sm); padding: var(--space-md) 0; color: var(--color-text-primary); border-bottom: 1px solid var(--color-border-light); }
+.attention-compact-item:last-child { border-bottom: 0; }
+.attention-compact-item:hover span { color: var(--color-primary); }
+.college-event-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-xl); padding: var(--space-lg) 0; color: var(--color-text-primary); border-bottom: 1px solid var(--color-border-light); }
+.college-event-row:first-child { padding-top: 0; }
+.college-event-row:last-child { padding-bottom: 0; border-bottom: 0; }
+.college-event-row h5 { margin: 8px 0 3px !important; }
+.college-event-row:hover h5 { color: var(--color-primary); }
+.college-event-row__metrics { display: grid; justify-items: end; gap: var(--space-xs); min-width: 112px; }
+
 /* ── 风险指示条 ── */
 .risk-indicator {
   display: inline-block;
@@ -111,4 +192,18 @@ body {
 /* ── 移动端 ── */
 @media (max-width: 768px) {
   .post-card .ant-card-body { padding: 12px; }
+  .page-heading, .event-hero { flex-direction: column; gap: var(--space-md); }
+  .event-row__measures { grid-template-columns: 60px 1fr; }
+  .operations-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .operations-strip .ant-statistic:not(:last-child) { border-right: 0; }
+  .alert-work-item { grid-template-columns: 1fr; padding: var(--space-lg); }
+  .alert-work-item__actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-start; }
+  .alert-work-item__actions .ant-btn { width: auto; }
+  .situation-brief { grid-template-columns: auto minmax(0, 1fr); padding: var(--space-lg); }
+  .situation-brief > a { grid-column: 1 / -1; }
+  .situation-brief > a .ant-btn { width: 100%; }
+  .situation-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .situation-grid { grid-template-columns: 1fr; }
+  .college-event-row { grid-template-columns: 1fr; gap: var(--space-sm); }
+  .college-event-row__metrics { grid-auto-flow: column; justify-content: space-between; justify-items: start; }
 }

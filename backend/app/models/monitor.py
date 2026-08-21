@@ -7,6 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     Column, DateTime, ForeignKey, Index, Integer, String, Text, Boolean, JSON,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -22,7 +23,12 @@ class UserMonitorRule(Base):
     __tablename__ = "user_monitor_rules"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, comment="所属用户")
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        comment="所属用户",
+    )
     name = Column(String(100), nullable=False, comment="规则名称")
     description = Column(Text, nullable=True, comment="规则描述")
     keywords = Column(JSON, nullable=True, comment="关键词列表")
@@ -32,7 +38,11 @@ class UserMonitorRule(Base):
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
-    matches = relationship("RuleMatchRecord", back_populates="rule")
+    matches = relationship(
+        "RuleMatchRecord",
+        back_populates="rule",
+        cascade="all, delete-orphan",
+    )
 
     __table_args__ = (
         Index("idx_umr_user", "user_id", "is_enabled"),
@@ -48,7 +58,11 @@ class RuleMatchRecord(Base):
     __tablename__ = "rule_match_records"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    rule_id = Column(Integer, ForeignKey("user_monitor_rules.id"), nullable=False)
+    rule_id = Column(
+        Integer,
+        ForeignKey("user_monitor_rules.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     post_id = Column(Integer, ForeignKey("posts.id"), nullable=True)
     matched_keywords = Column(JSON, nullable=True, comment="命中的关键词")
     ai_judgment = Column(JSON, nullable=True, comment="AI 判断结果 {risk, reason, level}")
@@ -60,4 +74,5 @@ class RuleMatchRecord(Base):
     __table_args__ = (
         Index("idx_rmr_rule", "rule_id", "triggered_at"),
         Index("idx_rmr_post", "post_id"),
+        UniqueConstraint("rule_id", "post_id", name="uq_rule_match_post"),
     )

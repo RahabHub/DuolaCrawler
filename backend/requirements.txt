@@ -9,7 +9,7 @@ uvicorn[standard]>=0.34.0
 
 # 数据库
 sqlalchemy[asyncio]>=2.0.36
-asyncmy>=0.2.9
+aiomysql>=0.3.2
 alembic>=1.14.0
 pymysql>=1.1.0
 
@@ -34,9 +34,6 @@ pycryptodome>=3.23.0
 
 # 环境变量
 python-dotenv>=1.0.0
-
-# 加密
-cryptography>=46.0.0
 
 # 模板
 jinja2>=3.1.0

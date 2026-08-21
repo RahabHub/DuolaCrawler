@@ -1,7 +1,7 @@
 """
-爬虫服务 — 封装 duola_crawler.py 的 API 调用，负责:
-- 定时拉取帖子列表、详情、评论、热榜
-- 去重 (已有 ID 仅更新计数，新 ID 插入)
+哆啦校圈数据采集服务，负责:
+- 增量拉取帖子、评论、话题和热榜快照
+- 更新历史帖互动数据，轮转回访并对账后续评论
 - 解密帖子正文
 - 判断信科院相关性
 - 写入数据库
@@ -10,6 +10,7 @@ Author: Rahab
 
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.post import Post, Comment, Topic, HotRankingSnapshot
 from app.models.system import CrawlLog
+from app.services.crawl_policy import is_comment_recheck_due, next_page_cursor
 from app.utils.decrypt import decrypt_post_name
 from app.utils.keywords import ALL_XINKE_KEYWORDS, STRONG_XINKE_KEYWORDS, AMBIGUOUS_KEYWORDS
 
@@ -58,7 +60,7 @@ def _check_xinke_relevance(text: str) -> tuple[bool, list[str]]:
     检查文本是否与信息科学学院相关。
     两层匹配:
     1. 强匹配 — 命中学院名/专业名/CS特有课程 → 直接标记信科院
-    2. 弱匹配 — 命中教务/排课/活动等泛关键词 → 需同时命中强匹配才标记
+    2. 弱匹配 — 命中至少两个教务/排课/活动等泛关键词 → 标记信科院
     返回 (是否相关, 命中的关键词列表)。
     """
     text_lower = text.lower()
@@ -108,7 +110,7 @@ async def crawl_posts(
 ) -> tuple[int, int]:
     """
     增量爬取帖子列表。
-    翻页直到遇到已存在的帖子 ID 或达到最大页数。
+    从第二页开始，整页均为历史帖子时停止；最多不超过最大页数。
     返回 (新帖数, 更新帖数)。
     """
     new_count = 0
@@ -140,6 +142,7 @@ async def crawl_posts(
         if not posts:
             break
 
+        existing_flags = []
         for raw in posts:
             post_id = raw["id"]
 
@@ -147,6 +150,7 @@ async def crawl_posts(
             stmt = select(Post.id).where(Post.id == post_id)
             result = await db.execute(stmt)
             existing = result.scalar_one_or_none()
+            existing_flags.append(existing is not None)
 
             if existing:
                 # 更新计数和热度
@@ -171,7 +175,12 @@ async def crawl_posts(
                 # 如果评论数增长，增量抓取新评论
                 if new_commentsum > old_commentsum:
                     try:
-                        new_comment_count = await _fetch_new_comments(db, post_id)
+                        sync_result = await sync_post_comments(
+                            db,
+                            post_id,
+                            expected_count=new_commentsum,
+                        )
+                        new_comment_count = sync_result.new_count
                         if new_comment_count > 0:
                             logger.debug(f"帖子 {post_id}: 新增 {new_comment_count} 条评论")
                     except Exception as e:
@@ -232,6 +241,15 @@ async def crawl_posts(
                 all_new_raw.append(raw)
                 new_count += 1
 
+        next_cursor = next_page_cursor(posts, current_cursor=lastindex)
+        if next_cursor is None:
+            break
+        lastindex = next_cursor
+
+        # 连续翻页进入纯历史区后，本轮已完成这些帖子的评论数检查。
+        if page > 0 and all(existing_flags):
+            break
+
     # 批量提交新帖子
     await db.commit()
 
@@ -241,22 +259,16 @@ async def crawl_posts(
         commentsum = raw.get("commentsum", 0)
         if commentsum > 0:
             try:
-                fetched = await _fetch_new_comments(db, post_id)
+                sync_result = await sync_post_comments(
+                    db,
+                    post_id,
+                    expected_count=commentsum,
+                )
+                fetched = sync_result.new_count
                 if fetched > 0:
                     logger.debug(f"新帖 {post_id}: 抓取 {fetched} 条评论")
             except Exception as e:
                 logger.warning(f"新帖 {post_id} 评论抓取失败: {e}")
-
-            lastindex = post_id
-
-        # 如果本页全部是已存在的帖子，后续页大概率也都是旧的
-        existing_flags = []
-        for p in posts:
-            stmt = select(Post.id).where(Post.id == p["id"])
-            result = await db.execute(stmt)
-            existing_flags.append(result.scalar_one_or_none() is not None)
-        if all(existing_flags) and page > 0:
-            break
 
     await db.commit()
     return new_count, updated_count
@@ -325,21 +337,43 @@ async def crawl_topics(db: AsyncSession) -> int:
 # 评论增量抓取
 # ============================================================
 
-async def _fetch_new_comments(db: AsyncSession, post_id: int) -> int:
+
+@dataclass(frozen=True)
+class CommentSyncResult:
+    """单个帖子的评论同步结果。"""
+
+    new_count: int
+    pages_fetched: int
+    reached_known_comment: bool
+    needs_reconciliation: bool
+
+
+async def sync_post_comments(
+    db: AsyncSession,
+    post_id: int,
+    expected_count: int | None = None,
+    max_pages: int = 10,
+    reconcile: bool = False,
+) -> CommentSyncResult:
     """
-    为已有帖子抓取新评论。
-    从服务端评论 API 拉取，跳过本地已存在的评论 ID。
-    返回新增的评论数。
+    从最新评论方向增量同步；普通模式遇到本地已知评论后停止。
+
+    对账模式会穿过已知评论继续翻页，用于补齐短期失败或分页边界造成的
+    历史缺口，但仍受最大页数与上游总数约束。
     """
-    # 查本地已有最新评论 ID 作为分页起点
     r = await db.execute(
-        select(func.max(Comment.id)).where(Comment.post_id == post_id)
+        select(Comment.id).where(Comment.post_id == post_id)
     )
-    max_local_id = r.scalar_one_or_none() or 0
-    start_id = max_local_id + 1 if max_local_id > 0 else 0
+    known_ids = set(r.scalars().all())
+    initial_local_count = len(known_ids)
 
     new_count = 0
-    for _ in range(3):  # 最多翻 3 页
+    pages_fetched = 0
+    reached_known = False
+    start_id = 0
+    seen_remote_ids: set[int] = set()
+
+    for _ in range(max_pages):
         url = f"{BASE_ALI}/api/Wxpostv2/getCommentByPagev2"
         resp = requests.get(url, headers=HEADERS, params={
             "startid": start_id,
@@ -350,17 +384,23 @@ async def _fetch_new_comments(db: AsyncSession, post_id: int) -> int:
         data = resp.json()
 
         comments = data.get("data", {}).get("comments", [])
+        pages_fetched += 1
         if not comments:
             break
 
         for c in comments:
-            # 跳过已存在的评论
-            existing = await db.get(Comment, c["id"])
-            if existing:
+            comment_id = c["id"]
+            if comment_id in known_ids:
+                reached_known = True
+                if not reconcile:
+                    break
                 continue
+            if comment_id in seen_remote_ids:
+                continue
+            seen_remote_ids.add(comment_id)
 
             comment = Comment(
-                id=c["id"],
+                id=comment_id,
                 post_id=post_id,
                 user_id=c.get("user_id"),
                 name=c.get("name", ""),
@@ -371,11 +411,94 @@ async def _fetch_new_comments(db: AsyncSession, post_id: int) -> int:
             db.add(comment)
             new_count += 1
 
-        start_id = comments[-1]["id"]
+        if reached_known:
+            if not reconcile:
+                break
 
-    if new_count > 0:
-        await db.commit()
-    return new_count
+        if (
+            expected_count is not None
+            and initial_local_count + new_count >= expected_count
+        ):
+            break
+
+        next_start_id = comments[-1]["id"]
+        if next_start_id == start_id:
+            break
+        start_id = next_start_id
+
+    post = await db.get(Post, post_id)
+    now = datetime.now()
+    local_count = initial_local_count + new_count
+    needs_reconciliation = (
+        expected_count is not None and local_count < expected_count
+    )
+    if post is not None:
+        post.remote_comment_count = expected_count
+        post.comments_last_checked_at = now
+        # 本地永久存档可能包含上游后来删除的评论，数量不少于上游即完成对账。
+        if expected_count is not None and local_count >= expected_count:
+            post.comments_last_reconciled_at = now
+
+    await db.commit()
+    return CommentSyncResult(
+        new_count=new_count,
+        pages_fetched=pages_fetched,
+        reached_known_comment=reached_known,
+        needs_reconciliation=needs_reconciliation,
+    )
+
+
+async def _fetch_new_comments(db: AsyncSession, post_id: int) -> int:
+    """兼容旧调用点，返回新增评论数量。"""
+    result = await sync_post_comments(db, post_id)
+    return result.new_count
+
+
+async def recheck_historical_comments(
+    db: AsyncSession,
+    *,
+    request_budget: int = 10,
+) -> tuple[int, int]:
+    """按活跃度分层轮转回访历史帖子，返回检查数与新增评论数。"""
+    result = await db.execute(
+        select(Post)
+        .where(Post.is_deleted == False)
+        .order_by(
+            Post.comments_last_checked_at.asc(),
+            Post.last_updated_at.desc(),
+        )
+        .limit(max(request_budget * 20, 100))
+    )
+    now = datetime.now()
+    due_posts = [
+        post for post in result.scalars().all()
+        if is_comment_recheck_due(post, now=now)
+    ][:request_budget]
+
+    checked = 0
+    new_comments = 0
+    for post in due_posts:
+        try:
+            expected_count = (
+                post.remote_comment_count
+                if post.remote_comment_count is not None
+                else post.commentsum
+            )
+            sync_result = await sync_post_comments(
+                db,
+                post.id,
+                expected_count=expected_count,
+                reconcile=(
+                    expected_count is not None
+                    and len(post.comments) < expected_count
+                ),
+            )
+            checked += 1
+            new_comments += sync_result.new_count
+        except Exception as exc:
+            await db.rollback()
+            logger.warning("历史帖子 %s 评论回访失败: %s", post.id, exc)
+    return checked, new_comments
 
 
 # ============================================================
@@ -384,7 +507,7 @@ async def _fetch_new_comments(db: AsyncSession, post_id: int) -> int:
 
 async def run_crawl_cycle(db: AsyncSession) -> dict:
     """
-    执行一轮完整爬取。顺序: 话题同步 → 帖子采集 → 热榜快照。
+    执行一轮完整爬取：话题同步 → 帖子采集 → 热榜快照 → 历史评论回访。
     每步独立提交，单步失败不影响其他步骤。
     """
     result = {
@@ -392,6 +515,8 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         "posts_updated": 0,
         "hot_snapshots": 0,
         "topics": 0,
+        "comments_rechecked": 0,
+        "comments_new": 0,
         "error": None,
     }
 
@@ -419,6 +544,15 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         result["hot_snapshots"] = await crawl_hot_ranking(db)
     except Exception as e:
         logger.error(f"热榜爬取失败: {e}")
+        await db.rollback()
+
+    # 第四步: 在固定请求预算内轮转回访历史帖子。
+    try:
+        checked, comments_new = await recheck_historical_comments(db)
+        result["comments_rechecked"] = checked
+        result["comments_new"] = comments_new
+    except Exception as e:
+        logger.error(f"历史评论回访失败: {e}")
         await db.rollback()
 
     await db.commit()

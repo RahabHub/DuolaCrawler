@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.post import Post, Comment, Topic
-from app.api.routes.users import get_current_user
+from app.api.routes.users import get_current_user, require_admin
+from app.models.user import User
+from app.services.date_ranges import parse_date_end, parse_date_start
 
 router = APIRouter(
     prefix="/api/v1/posts",
@@ -62,14 +64,14 @@ async def list_posts(
         count_stmt = count_stmt.where(Post.name.contains(keyword))
     if date_from:
         try:
-            dt_from = datetime.strptime(date_from, "%Y-%m-%d")
+            dt_from = parse_date_start(date_from)
             stmt = stmt.where(Post.createtime >= dt_from)
             count_stmt = count_stmt.where(Post.createtime >= dt_from)
         except ValueError:
             raise HTTPException(400, "date_from 格式错误，应为 YYYY-MM-DD")
     if date_to:
         try:
-            dt_to = datetime.strptime(date_to, "%Y-%m-%d")
+            dt_to = parse_date_end(date_to)
             stmt = stmt.where(Post.createtime <= dt_to)
             count_stmt = count_stmt.where(Post.createtime <= dt_to)
         except ValueError:
@@ -134,7 +136,7 @@ async def get_post_detail(
     db: AsyncSession = Depends(get_db),
 ):
     """帖子详情，包含评论列表。"""
-    stmt = select(Post).where(Post.id == post_id)
+    stmt = select(Post).where(Post.id == post_id, Post.is_deleted == False)
     result = await db.execute(stmt)
     post = result.scalar_one_or_none()
 
@@ -182,6 +184,58 @@ async def get_post_detail(
             ],
         },
     }
+
+
+@router.delete("/{post_id}")
+async def soft_delete_post(
+    post_id: int,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """管理员软删除帖子；原始数据仍保留，可随时恢复。"""
+    post = await db.get(Post, post_id)
+    if post is None or post.is_deleted:
+        raise HTTPException(404, "帖子不存在")
+    post.is_deleted = True
+    await db.commit()
+
+    from app.utils.audit import log_action
+
+    await log_action(
+        db,
+        current_user.id,
+        "soft_delete_post",
+        "post",
+        post_id,
+        "帖子已从业务视图隐藏，原始数据保留",
+    )
+    return {"code": 0, "data": {"id": post_id, "is_deleted": True}}
+
+
+@router.post("/{post_id}/restore")
+async def restore_post(
+    post_id: int,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """恢复被软删除的帖子。"""
+    post = await db.get(Post, post_id)
+    if post is None or not post.is_deleted:
+        raise HTTPException(404, "待恢复帖子不存在")
+    post.is_deleted = False
+    await db.commit()
+
+    from app.utils.audit import log_action
+
+    await log_action(
+        db,
+        current_user.id,
+        "restore_post",
+        "post",
+        post_id,
+        "帖子已恢复到业务视图",
+    )
+    return {"code": 0, "data": {"id": post_id, "is_deleted": False}}
 
 
 @router.get("/{post_id}/comments")

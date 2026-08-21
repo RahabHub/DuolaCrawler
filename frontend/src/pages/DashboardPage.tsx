@@ -1,233 +1,226 @@
 /**
- * 仪表盘 — 舆情监控大屏风格。
+ * 学院态势总览 — 低值守运行状态、待办和重点事件。
  * Author: Rahab
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { Card, Col, Row, Statistic, Tag, Typography, Skeleton, List, Grid, Space, Empty } from "antd";
-import {
-  WarningOutlined, FileTextOutlined, RiseOutlined, CheckCircleOutlined,
-  CloseCircleOutlined, FireOutlined, MessageOutlined, LikeOutlined,
-} from "@ant-design/icons";
-import ReactECharts from "echarts-for-react";
+import { Alert, Button, Card, Empty, Skeleton, Space, Statistic, Tag, Typography } from "antd";
+import { CheckCircleOutlined, ClockCircleOutlined, FireOutlined, RadarChartOutlined, SafetyCertificateOutlined, WarningOutlined } from "@ant-design/icons";
+import LineChart from "../components/LineChart";
 import dayjs from "dayjs";
-import { fetchDashboardSummary, fetchWordCloud, request } from "../api/client";
-import WordCloud from "../components/WordCloud";
+import { Link } from "react-router-dom";
 
-const { Text, Title } = Typography;
-const { useBreakpoint } = Grid;
+import { fetchDashboardSummary, fetchEventAlerts, fetchEvents, fetchSystemHealth } from "../api/client";
 
-const sentimentColors: Record<string, string> = {
-  positive: "#16a34a", negative: "#e74c3c", neutral: "#64748b", urgent: "#dc2626", unknown: "#94a3b8",
-};
-const CHART_PRIMARY = "#1a56db";
-const CHART_BORDER = "#e2e8f0";
-const CHART_BORDER_LIGHT = "#f1f5f9";
-const CHART_TEXT = "#64748b";
-const CHART_TEXT_LIGHT = "#94a3b8";
-const sentimentNames: Record<string, string> = {
-  positive: "正面", negative: "负面", neutral: "中性", urgent: "紧急", unknown: "未分析",
+const { Paragraph, Text, Title } = Typography;
+const riskLabel: Record<string, string> = {
+  critical: "严重",
+  high: "高风险",
+  medium: "关注",
+  low: "低风险",
+  none: "常规",
 };
 
-function DashboardPage() {
-  const screens = useBreakpoint();
-  const { data, isLoading } = useQuery({
-    queryKey: ["dashboard"],
+export default function DashboardPage() {
+  const summary = useQuery({
+    queryKey: ["dashboard", "week"],
     queryFn: () => fetchDashboardSummary("week"),
-    refetchInterval: 60000,
+    refetchInterval: 60_000,
   });
-  const { data: wordCloudData } = useQuery({
-    queryKey: ["wordcloud"],
-    queryFn: () => fetchWordCloud(7),
+  const health = useQuery({
+    queryKey: ["dashboard", "system-health"],
+    queryFn: fetchSystemHealth,
+    refetchInterval: 60_000,
+  });
+  const attention = useQuery({
+    queryKey: ["event-alerts", "dashboard-attention"],
+    queryFn: () => fetchEventAlerts({
+      attention_only: true,
+      college_only: true,
+      page: 1,
+      page_size: 5,
+    }),
+    refetchInterval: 60_000,
+  });
+  const criticalAttention = useQuery({
+    queryKey: ["event-alerts", "dashboard-critical"],
+    queryFn: () => fetchEventAlerts({
+      attention_only: true,
+      college_only: true,
+      severity: "critical",
+      page: 1,
+      page_size: 1,
+    }),
+    refetchInterval: 60_000,
+  });
+  const events = useQuery({
+    queryKey: ["events", "dashboard-college"],
+    queryFn: () => fetchEvents({ college_only: true, page: 1, page_size: 6 }),
+    refetchInterval: 60_000,
   });
 
-  if (isLoading || !data) return <Skeleton active paragraph={{ rows: 6 }} />;
+  if (summary.isLoading) return <Skeleton active paragraph={{ rows: 12 }} />;
+  if (summary.isError || !summary.data) {
+    return <Alert type="error" showIcon message="态势数据加载失败"
+      action={<Button onClick={() => summary.refetch()}>重新加载</Button>} />;
+  }
 
-  const total = data.total_posts || 1;
-  const positive = data.sentiment_distribution?.positive || 0;
-  const negative = data.sentiment_distribution?.negative || 0;
-  const analyzed = Math.max(total - (data.sentiment_distribution?.unknown || 0), 1);
-  const positiveRate = Math.round(positive / analyzed * 100);
-  const negativeRate = Math.round(negative / analyzed * 100);
-  const hasAlerts = data.high_alerts > 0;
-
-  // 情感饼图
-  const sentimentData = Object.entries(data.sentiment_distribution || {})
-    .filter(([k]) => k !== "unknown")
-    .map(([name, value]) => ({
-      name: sentimentNames[name] || name, value,
-      itemStyle: { color: sentimentColors[name] || "#d9d9d9" },
-    }));
-
-  const pieOption = {
-    tooltip: { trigger: "item" as const, formatter: "{b}: {c} 条 ({d}%)" },
-    legend: { bottom: 0, textStyle: { fontSize: 11, color: CHART_TEXT } },
-    series: [{
-      type: "pie" as const, radius: ["45%", "72%"], center: ["50%", "43%"],
-      itemStyle: { borderRadius: 4, borderColor: "#fff", borderWidth: 2 },
-      label: { show: false }, data: sentimentData,
-    }],
-  };
-
-  // 每日趋势
-  const trendData = data.daily_trend || [];
+  const data = summary.data;
+  const attentionCount = attention.data?.total || 0;
+  const criticalCount = criticalAttention.data?.total || 0;
+  const crawlMinutesAgo = data.last_crawl_time
+    ? dayjs().diff(dayjs(data.last_crawl_time), "minute")
+    : null;
+  const collectionHealthy = health.data
+    ? health.data.status === "healthy" || health.data.status === "running"
+    : crawlMinutesAgo !== null && crawlMinutesAgo <= 30;
+  const collectionLabel = health.data?.status === "running"
+    ? "正在自动采集"
+    : collectionHealthy ? "自动巡检正常" : "等待自动恢复";
+  const backupHealthy = health.data?.backup
+    ? health.data.backup.status === "healthy"
+    : true;
   const trendOption = {
-    tooltip: {
-      trigger: "axis" as const,
-      backgroundColor: "#fff",
-      borderColor: CHART_BORDER,
-      textStyle: { color: "#0f172a" },
-    },
-    grid: { left: 36, right: 10, top: 10, bottom: 24 },
+    animationDuration: 450,
+    tooltip: { trigger: "axis" as const },
+    grid: { left: 38, right: 16, top: 24, bottom: 32 },
     xAxis: {
       type: "category" as const,
-      data: trendData.map((d: any) => d.date.slice(5)),
-      axisLabel: { fontSize: 10, color: CHART_TEXT_LIGHT },
-      axisLine: { lineStyle: { color: CHART_BORDER } },
+      boundaryGap: false,
+      data: data.daily_trend.map((item) => item.date.slice(5)),
+      axisLine: { lineStyle: { color: "#dbe4e8" } },
+      axisLabel: { color: "#607586" },
     },
     yAxis: {
-      type: "value" as const, minInterval: 1,
-      axisLabel: { fontSize: 10, color: CHART_TEXT_LIGHT },
-      splitLine: { lineStyle: { color: CHART_BORDER_LIGHT } },
+      type: "value" as const,
+      minInterval: 1,
+      splitLine: { lineStyle: { color: "#f1f5f9" } },
+      axisLabel: { color: "#607586" },
     },
     series: [{
-      type: "bar" as const, data: trendData.map((d: any) => d.count),
-      itemStyle: {
-        color: CHART_PRIMARY, borderRadius: [6, 6, 0, 0], opacity: 0.85,
-      },
-      barMaxWidth: 28,
-      emphasis: { itemStyle: { opacity: 1 } },
+      type: "line" as const,
+      smooth: 0.35,
+      showSymbol: false,
+      lineStyle: { color: "#087e8b", width: 3 },
+      areaStyle: { color: "rgba(8,126,139,0.10)" },
+      data: data.daily_trend.map((item) => item.count),
     }],
   };
 
-  const wordCloudWords = (wordCloudData || []).slice(0, 50);
-
   return (
-    <div>
-      {/* 页面标题 */}
-      <div style={{ marginBottom: 24 }}>
-        <Title level={screens.xs ? 4 : 3} style={{ margin: 0 }}>
-          舆情仪表盘
-        </Title>
-        <Text type="secondary" style={{ fontSize: 13 }}>
-          最后采集: {data.last_crawl_time ? dayjs(data.last_crawl_time).format("HH:mm:ss") : "—"}
-        </Text>
+    <section className="workspace-page" aria-labelledby="situation-title">
+      <header className="page-heading">
+        <div>
+          <Text className="page-eyebrow">COLLEGE SITUATION · 学院态势</Text>
+          <Title id="situation-title" level={2}>态势总览</Title>
+          <Paragraph>系统持续完成采集、事件归并和风险分级，你只需查看少量异常。</Paragraph>
+        </div>
+        <Tag color={collectionHealthy ? "success" : "warning"}
+          icon={collectionHealthy ? <CheckCircleOutlined /> : <ClockCircleOutlined />}>
+          {collectionLabel}
+        </Tag>
+      </header>
+
+      {health.data?.status === "degraded" && (
+        <Alert
+          type="warning"
+          showIcon
+          message="自动采集暂时降级"
+          description={[
+            `连续异常 ${health.data.consecutive_failures} 次。`,
+            health.data.last_error ? `最近原因：${health.data.last_error}。` : "",
+            health.data.circuit.retry_at
+              ? `系统将在 ${dayjs(health.data.circuit.retry_at).format("MM-DD HH:mm")} 后自动重试。`
+              : "系统会按既定周期自动重试。",
+          ].filter(Boolean).join(" ")}
+        />
+      )}
+
+      {!backupHealthy && health.data?.backup && (
+        <Alert
+          type="warning"
+          showIcon
+          message="数据库备份尚未就绪"
+          description={health.data.backup.latest_backup_at
+            ? `最近备份未通过完整性或新鲜度检查：${dayjs(health.data.backup.latest_backup_at).format("MM-DD HH:mm")}。系统将在每天 03:30 自动重试。`
+            : "尚未发现可校验备份，系统将在每天 03:30 自动创建，无需人工触发。"}
+        />
+      )}
+
+      <div className="situation-brief" data-attention={attentionCount > 0}>
+        <div className="situation-brief__icon" aria-hidden="true">
+          {attentionCount > 0 ? <WarningOutlined /> : <SafetyCertificateOutlined />}
+        </div>
+        <div>
+          <Text className="page-eyebrow">当前结论</Text>
+          <Title level={3}>{attentionCount > 0 ? `有 ${attentionCount} 个事件建议查看` : "当前无需持续值守"}</Title>
+          <Paragraph>
+            {attentionCount > 0
+              ? `其中 ${criticalCount} 个需要尽快决策，其余高风险事件可择时复核。`
+              : "中低风险变化正在自动记录；出现风险升级时，系统会合并证据后通知。"}
+          </Paragraph>
+        </div>
+        {attentionCount > 0 && <Link to="/alerts"><Button type="primary">查看待办</Button></Link>}
       </div>
 
-      {/* ── 第一行: KPI 概览 ── */}
-      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        <Col xs={12} sm={6}>
-          <div className="stat-card">
-            <Statistic title="本周帖子" value={data.period_posts} prefix={<FileTextOutlined />}
-              suffix={<Text type="secondary" style={{ fontSize: 13 }}>/ {total}</Text>} />
-          </div>
-        </Col>
-        <Col xs={12} sm={6}>
-          <div className="stat-card">
-            <Statistic title="信科院相关" value={data.xinke_posts} prefix={<RiseOutlined />}
-              valueStyle={{ color: data.xinke_posts > 0 ? "var(--color-primary)" : undefined }} />
-          </div>
-        </Col>
-        <Col xs={12} sm={6}>
-          <div className="stat-card" style={{ borderColor: hasAlerts ? "var(--color-risk-critical)" : undefined }}>
-            <Statistic
-              title="高危告警" value={data.high_alerts}
-              prefix={hasAlerts ? <WarningOutlined style={{ color: "var(--color-risk-critical)" }} /> : <CheckCircleOutlined style={{ color: "var(--color-sentiment-positive)" }} />}
-              valueStyle={{ color: hasAlerts ? "var(--color-risk-critical)" : "var(--color-sentiment-positive)" }}
-            />
-          </div>
-        </Col>
-        <Col xs={12} sm={6}>
-          <div className="stat-card">
-            <Statistic
-              title="正负面比" value={negative > 0 ? `${positiveRate}:${negativeRate}` : "—"}
-              prefix={positiveRate >= 50 ? <CheckCircleOutlined style={{ color: "var(--color-sentiment-positive)" }} /> : <CloseCircleOutlined style={{ color: "var(--color-sentiment-negative)" }} />}
-            />
-          </div>
-        </Col>
-      </Row>
+      <div className="situation-stats" aria-label="本周概况">
+        <Statistic title="需要人工查看" value={attentionCount} prefix={<RadarChartOutlined />} />
+        <Statistic title="信科院相关帖子" value={data.xinke_period} suffix={` / ${data.period_posts}`} />
+        <Statistic title="信科院重点事件" value={events.data?.total || 0} prefix={<FireOutlined />} />
+        <Statistic title="最近采集" value={data.last_crawl_time ? dayjs(data.last_crawl_time).format("HH:mm") : "等待"} />
+      </div>
 
-      {/* ── 第二行: 趋势图 + 情感饼图 ── */}
-      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        <Col xs={24} lg={14}>
-          <Card title="每日帖子趋势" size="small">
-            {trendData.length > 0
-              ? <ReactECharts option={trendOption} style={{ height: 220 }} />
-              : <Empty description="暂无趋势数据" />}
-          </Card>
-        </Col>
-        <Col xs={24} lg={10}>
-          <Card title="情感分布 (本周)" size="small">
-            {sentimentData.length > 0
-              ? <ReactECharts option={pieOption} style={{ height: 220 }} />
-              : <Empty description="暂无情感数据" />}
-          </Card>
-        </Col>
-      </Row>
+      <div className="situation-grid">
+        <Card title="近七日信息量" className="situation-trend">
+          {data.daily_trend.length
+            ? <LineChart option={trendOption} style={{ height: 270 }} />
+            : <Empty description="暂无趋势数据" />}
+        </Card>
+        <Card title="需要关注" extra={<Link to="/alerts">全部记录</Link>}>
+          {attention.isLoading ? <Skeleton active paragraph={{ rows: 5 }} />
+            : attention.isError ? <Alert type="warning" showIcon message="告警摘要暂不可用" />
+              : attention.data?.items.length ? (
+                <div className="attention-compact-list">
+                  {attention.data.items.map((item) => (
+                    <Link to={`/events/${item.event_id}`} className="attention-compact-item" key={item.id}>
+                      <Tag color={item.severity === "critical" ? "red" : "volcano"}>
+                        {riskLabel[item.severity]}
+                      </Tag>
+                      <span>{item.event_title}</span>
+                      <Text type="secondary">{item.evidence_count} 条证据</Text>
+                    </Link>
+                  ))}
+                </div>
+              ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无需人工处理" />}
+        </Card>
+      </div>
 
-      {/* ── 第三行: 词云 + 热榜 ── */}
-      <Row gutter={[12, 12]}>
-        <Col xs={24} lg={12}>
-          <Card title="热词云图" size="small">
-            {wordCloudWords.length > 0
-              ? <WordCloud words={wordCloudWords.map(w => ({ text: w.word, value: w.count }))} height={240} />
-              : <Empty description="暂无足够数据" />}
-          </Card>
-        </Col>
-        <Col xs={24} lg={12}>
-          <Card
-            title={<Space><FireOutlined style={{ color: "var(--color-risk-high)" }} />实时热榜 Top10</Space>}
-            size="small" style={{ maxHeight: 350, overflow: "auto" }}
-          >
-            <DashboardHotPosts />
-          </Card>
-        </Col>
-      </Row>
-    </div>
+      <Card title="信科院重点事件" extra={<Link to="/events">进入事件中心</Link>}>
+        {events.isLoading ? <Skeleton active paragraph={{ rows: 6 }} />
+          : events.isError ? <Alert type="warning" showIcon message="重点事件暂不可用" />
+            : events.data?.items.length ? (
+              <div className="college-event-list">
+                {events.data.items.map((event) => (
+                  <Link to={`/events/${event.id}`} className="college-event-row" key={event.id}>
+                    <div>
+                      <Space wrap size={6}>
+                        <Tag color={event.risk_level === "critical" ? "red" : event.risk_level === "high" ? "volcano" : "blue"}>
+                          {riskLabel[event.risk_level]}
+                        </Tag>
+                        {event.burst_score >= 2 && <Tag color="orange">正在升温</Tag>}
+                      </Space>
+                      <Title level={5}>{event.title}</Title>
+                      <Text type="secondary" ellipsis>{event.summary || "系统正在形成事件摘要"}</Text>
+                    </div>
+                    <div className="college-event-row__metrics">
+                      <Text>热度 {event.heat_score.toFixed(1)}</Text>
+                      <Text type="secondary">{dayjs(event.last_activity_at).format("MM-DD HH:mm")}</Text>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            ) : <Empty description="尚未形成学院重点事件" />}
+      </Card>
+    </section>
   );
 }
-
-function DashboardHotPosts() {
-  const screens = Grid.useBreakpoint();
-  const { data, isLoading } = useQuery({
-    queryKey: ["hot-posts"],
-    queryFn: () => request<any[]>("/api/v1/dashboard/hot-posts?limit=10"),
-  });
-
-  if (isLoading) return <Skeleton active paragraph={{ rows: 5 }} />;
-  if (!data || data.length === 0) return <Empty description="暂无数据" />;
-
-  return (
-    <List
-      size="small"
-      dataSource={data}
-      renderItem={(item: any, idx: number) => (
-        <List.Item style={{ padding: "6px 0", borderBottom: "1px solid var(--color-border-light)" }}>
-          <Space style={{ width: "100%", justifyContent: "space-between" }}>
-            <Space size={4}>
-              <span style={{
-                display: "inline-flex", alignItems: "center", justifyContent: "center",
-                width: 22, height: 22, borderRadius: 4,
-                background: idx < 3 ? (idx === 0 ? "var(--color-risk-critical)" : idx === 1 ? "var(--color-risk-high)" : "var(--color-risk-medium)") : "var(--color-app-bg)",
-                color: idx < 3 ? "#fff" : "var(--color-text-tertiary)",
-                fontSize: 12, fontWeight: 600,
-              }}>
-                {idx + 1}
-              </span>
-              <Text ellipsis style={{ maxWidth: screens.xs ? 160 : 260, fontSize: 13 }}>
-                {item.name?.slice(0, 50)}
-              </Text>
-            </Space>
-            <Space size={10} style={{ flexShrink: 0 }}>
-              <Text type="secondary" style={{ fontSize: 12 }}><FireOutlined /> {item.hot}</Text>
-              <Text type="secondary" style={{ fontSize: 12 }}><MessageOutlined /> {item.commentsum}</Text>
-              <Text type="secondary" style={{ fontSize: 12 }}><LikeOutlined /> {item.zansum}</Text>
-            </Space>
-          </Space>
-        </List.Item>
-      )}
-    />
-  );
-}
-
-export default DashboardPage;

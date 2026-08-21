@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.alert import AlertRule, Alert
 from app.models.post import Post
-from app.api.routes.users import get_current_user
+from app.api.routes.users import get_current_user, require_admin, require_analyst
 
 router = APIRouter(
     prefix="/api/v1/alerts",
@@ -108,7 +108,7 @@ async def update_alert_status(
     alert_id: int,
     status: str = Query(..., description="acknowledged / resolved / false_positive"),
     resolution_note: Optional[str] = Query(None, description="处理备注"),
-    current_user = Depends(get_current_user),
+    current_user = Depends(require_analyst),
     db: AsyncSession = Depends(get_db),
 ):
     """更新告警状态 (确认/解决/误报)。"""
@@ -162,6 +162,7 @@ async def update_rule(
     rule_id: int,
     is_enabled: Optional[bool] = Query(None, description="启用/禁用"),
     cooldown_minutes: Optional[int] = Query(None, description="冷却时间(分钟)"),
+    _admin = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """更新告警规则。"""
