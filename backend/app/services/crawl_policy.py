@@ -54,4 +54,16 @@ def is_comment_recheck_due(post: Any, *, now: datetime | None = None) -> bool:
     checked_at = getattr(post, "comments_last_checked_at", None)
     if checked_at is None:
         return True
-    return current - checked_at >= comment_recheck_interval(post, now=current)
+    interval = comment_recheck_interval(post, now=current)
+    expected_count = getattr(post, "remote_comment_count", None)
+    if expected_count is None:
+        expected_count = getattr(post, "commentsum", None)
+    local_comments = getattr(post, "comments", None)
+    if (
+        expected_count is not None
+        and local_comments is not None
+        and len(local_comments) < int(expected_count)
+    ):
+        # 存在数量缺口时加快对账，但保留最小间隔以控制上游请求频率。
+        interval = min(interval, timedelta(minutes=30))
+    return current - checked_at >= interval

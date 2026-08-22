@@ -49,6 +49,22 @@ def test_recent_post_is_not_rechecked_before_eight_minutes():
     assert is_comment_recheck_due(post, now=now) is False
 
 
+def test_comment_count_mismatch_is_rechecked_without_waiting_for_interval():
+    now = datetime(2026, 8, 16, 12)
+    post = SimpleNamespace(
+        createtime=now - timedelta(days=30),
+        comments_last_checked_at=now - timedelta(minutes=31),
+        remote_comment_count=4,
+        commentsum=4,
+        comments=[object(), object()],
+        is_xinke_relevant=False,
+        risk_level="none",
+        hot=1,
+    )
+
+    assert is_comment_recheck_due(post, now=now) is True
+
+
 def test_crawl_backoff_opens_after_three_failures_and_caps_at_six_hours():
     assert next_crawl_backoff(2) is None
     assert next_crawl_backoff(3) == timedelta(minutes=15)

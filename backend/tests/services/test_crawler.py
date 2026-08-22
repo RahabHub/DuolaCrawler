@@ -174,7 +174,13 @@ async def test_historical_recheck_enables_reconciliation_for_count_mismatch(
     await db_session.commit()
     calls = []
 
-    async def fake_sync(db, post_id, expected_count=None, reconcile=False):
+    async def fake_sync(
+        db,
+        post_id,
+        expected_count=None,
+        reconcile=False,
+        **kwargs,
+    ):
         calls.append((post_id, expected_count, reconcile))
         return crawler.CommentSyncResult(0, 1, False, True)
 
@@ -217,3 +223,189 @@ async def test_comment_sync_accepts_local_archive_when_upstream_count_shrinks(
     assert result.needs_reconciliation is False
     await db_session.refresh(post)
     assert post.comments_last_reconciled_at is not None
+
+
+async def test_comment_sync_saves_new_reply_under_a_known_parent(
+    db_session,
+    monkeypatch,
+):
+    post = Post(
+        id=24,
+        user_id=1,
+        name="旧评论收到新回复的帖子",
+        createtime=datetime(2026, 8, 1),
+        commentsum=2,
+    )
+    db_session.add_all([
+        post,
+        Comment(id=401, post_id=24, name="已同步的父评论"),
+    ])
+    await db_session.commit()
+
+    def fake_get(url, *, headers, params, timeout):
+        return _FakeResponse({
+            "data": {
+                "comments": [
+                    {
+                        "id": 401,
+                        "name": "已同步的父评论",
+                        "comments": [
+                            {
+                                "id": 402,
+                                "user_id": 9,
+                                "username": "新回复者",
+                                "name": "这是刚出现的嵌套回复",
+                                "createtime": 1_700_000_100,
+                            },
+                        ],
+                    },
+                ],
+            },
+        })
+
+    monkeypatch.setattr(crawler.requests, "get", fake_get)
+
+    result = await crawler.sync_post_comments(
+        db_session,
+        post_id=24,
+        expected_count=2,
+    )
+
+    reply = await db_session.get(Comment, 402)
+    assert result.new_count == 1
+    assert result.needs_reconciliation is False
+    assert reply is not None
+    assert reply.post_id == 24
+    assert reply.name == "这是刚出现的嵌套回复"
+
+
+async def test_comment_count_growth_scans_past_known_parent_pages(
+    db_session,
+    monkeypatch,
+):
+    post = Post(
+        id=25,
+        user_id=1,
+        name="较早父评论收到回复的帖子",
+        createtime=datetime(2026, 8, 1),
+        commentsum=3,
+    )
+    db_session.add_all([
+        post,
+        Comment(id=501, post_id=25, name="第一页父评论"),
+        Comment(id=502, post_id=25, name="第二页父评论"),
+    ])
+    await db_session.commit()
+    requested_start_ids = []
+    pages = {
+        0: [{"id": 501, "name": "第一页父评论"}],
+        501: [
+            {
+                "id": 502,
+                "name": "第二页父评论",
+                "comments": [
+                    {"id": 503, "name": "第二页父评论下的新回复"},
+                ],
+            },
+        ],
+    }
+
+    def fake_get(url, *, headers, params, timeout):
+        start_id = params["startid"]
+        requested_start_ids.append(start_id)
+        return _FakeResponse({"data": {"comments": pages[start_id]}})
+
+    monkeypatch.setattr(crawler.requests, "get", fake_get)
+
+    result = await crawler.sync_post_comments(
+        db_session,
+        post_id=25,
+        expected_count=3,
+    )
+
+    assert result.new_count == 1
+    assert result.needs_reconciliation is False
+    assert requested_start_ids == [0, 501]
+    assert await db_session.get(Comment, 503) is not None
+
+
+async def test_list_observation_keeps_remote_count_current_when_sync_fails(
+    db_session,
+    monkeypatch,
+):
+    post = Post(
+        id=26,
+        user_id=1,
+        name="评论同步临时失败的帖子",
+        createtime=datetime(2026, 8, 1),
+        commentsum=2,
+        remote_comment_count=2,
+    )
+    db_session.add_all([
+        post,
+        Comment(id=601, post_id=26, name="旧评论一"),
+        Comment(id=602, post_id=26, name="旧评论二"),
+    ])
+    await db_session.commit()
+    raw = _raw_post(26)
+    raw["commentsum"] = 3
+
+    def fake_get(url, *, headers, params, timeout):
+        if url.endswith("/user/getHomeFreshkey"):
+            return _FakeResponse({"data": {"freshKey": "fresh"}})
+        return _FakeResponse({"data": {"posts": [raw]}})
+
+    async def failing_sync(*args, **kwargs):
+        raise RuntimeError("上游评论接口暂时不可用")
+
+    monkeypatch.setattr(crawler.requests, "get", fake_get)
+    monkeypatch.setattr(crawler, "sync_post_comments", failing_sync)
+
+    await crawler.crawl_posts(db_session, page_size=1, max_pages=1)
+
+    await db_session.refresh(post)
+    assert post.commentsum == 3
+    assert post.remote_comment_count == 3
+
+
+async def test_historical_recheck_caps_total_comment_page_requests(
+    db_session,
+    monkeypatch,
+):
+    posts = [
+        Post(
+            id=post_id,
+            user_id=1,
+            name=f"待对账帖子 {post_id}",
+            createtime=datetime(2026, 7, 1),
+            commentsum=10,
+            remote_comment_count=10,
+        )
+        for post_id in (27, 28)
+    ]
+    db_session.add_all(posts)
+    await db_session.commit()
+    requested_pages = []
+    page_numbers = {27: 0, 28: 0}
+
+    def fake_get(url, *, headers, params, timeout):
+        post_id = params["pId"]
+        page_numbers[post_id] += 1
+        page_number = page_numbers[post_id]
+        requested_pages.append((post_id, params["startid"]))
+        return _FakeResponse({
+            "data": {
+                "comments": [
+                    {
+                        "id": post_id * 100 + page_number,
+                        "name": f"第 {page_number} 页评论",
+                    },
+                ],
+            },
+        })
+
+    monkeypatch.setattr(crawler.requests, "get", fake_get)
+
+    await crawler.recheck_historical_comments(db_session, request_budget=3)
+
+    assert len(requested_pages) == 3

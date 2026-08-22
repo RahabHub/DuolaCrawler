@@ -165,6 +165,7 @@ async def crawl_posts(
                     .where(Post.id == post_id)
                     .values(
                         commentsum=new_commentsum,
+                        remote_comment_count=new_commentsum,
                         zansum=raw.get("zansum", 0),
                         sharenum=raw.get("sharenum", 0),
                         hot=raw.get("hot", 0),
@@ -225,6 +226,7 @@ async def crawl_posts(
                     updatetime=_dt_from_timestamp(raw["updatetime"]) if raw.get("updatetime") else None,
                     hot=raw.get("hot", 0),
                     commentsum=raw.get("commentsum", 0),
+                    remote_comment_count=raw.get("commentsum", 0),
                     zansum=raw.get("zansum", 0),
                     sharenum=raw.get("sharenum", 0),
                     nickname=user.get("nickname"),
@@ -348,6 +350,14 @@ class CommentSyncResult:
     needs_reconciliation: bool
 
 
+def _iter_comment_tree(comment: dict):
+    """按父评论、回复的顺序展开上游嵌套评论树。"""
+    yield comment
+    for reply in comment.get("comments") or []:
+        if isinstance(reply, dict):
+            yield from _iter_comment_tree(reply)
+
+
 async def sync_post_comments(
     db: AsyncSession,
     post_id: int,
@@ -388,32 +398,53 @@ async def sync_post_comments(
         if not comments:
             break
 
-        for c in comments:
-            comment_id = c["id"]
-            if comment_id in known_ids:
+        for top_level_comment in comments:
+            top_level_id = top_level_comment["id"]
+            top_level_known = top_level_id in known_ids
+            for c in _iter_comment_tree(top_level_comment):
+                comment_id = c.get("id")
+                if comment_id is None:
+                    continue
+                if comment_id in known_ids or comment_id in seen_remote_ids:
+                    continue
+                seen_remote_ids.add(comment_id)
+
+                comment = Comment(
+                    id=comment_id,
+                    post_id=post_id,
+                    user_id=c.get("user_id"),
+                    name=c.get("name", ""),
+                    username=c.get("username"),
+                    zan=c.get("zan", 0),
+                    createtime=(
+                        _dt_from_timestamp(c["createtime"])
+                        if c.get("createtime")
+                        else None
+                    ),
+                )
+                db.add(comment)
+                new_count += 1
+
+            if top_level_known:
                 reached_known = True
-                if not reconcile:
+                if (
+                    not reconcile
+                    and (
+                        expected_count is None
+                        or initial_local_count + new_count >= expected_count
+                    )
+                ):
                     break
-                continue
-            if comment_id in seen_remote_ids:
-                continue
-            seen_remote_ids.add(comment_id)
 
-            comment = Comment(
-                id=comment_id,
-                post_id=post_id,
-                user_id=c.get("user_id"),
-                name=c.get("name", ""),
-                username=c.get("username"),
-                zan=c.get("zan", 0),
-                createtime=_dt_from_timestamp(c.get("createtime", 0)) if c.get("createtime") else None,
+        if (
+            reached_known
+            and not reconcile
+            and (
+                expected_count is None
+                or initial_local_count + new_count >= expected_count
             )
-            db.add(comment)
-            new_count += 1
-
-        if reached_known:
-            if not reconcile:
-                break
+        ):
+            break
 
         if (
             expected_count is not None
@@ -459,7 +490,7 @@ async def recheck_historical_comments(
     *,
     request_budget: int = 10,
 ) -> tuple[int, int]:
-    """按活跃度分层轮转回访历史帖子，返回检查数与新增评论数。"""
+    """在全局页请求预算内轮转回访历史帖子。"""
     result = await db.execute(
         select(Post)
         .where(Post.is_deleted == False)
@@ -477,7 +508,10 @@ async def recheck_historical_comments(
 
     checked = 0
     new_comments = 0
+    remaining_requests = request_budget
     for post in due_posts:
+        if remaining_requests <= 0:
+            break
         try:
             expected_count = (
                 post.remote_comment_count
@@ -488,6 +522,7 @@ async def recheck_historical_comments(
                 db,
                 post.id,
                 expected_count=expected_count,
+                max_pages=remaining_requests,
                 reconcile=(
                     expected_count is not None
                     and len(post.comments) < expected_count
@@ -495,9 +530,12 @@ async def recheck_historical_comments(
             )
             checked += 1
             new_comments += sync_result.new_count
+            remaining_requests -= max(sync_result.pages_fetched, 1)
         except Exception as exc:
             await db.rollback()
             logger.warning("历史帖子 %s 评论回访失败: %s", post.id, exc)
+            # 失败同步最多已使用全部剩余预算，本轮不再请求其他帖子。
+            break
     return checked, new_comments
 
 
