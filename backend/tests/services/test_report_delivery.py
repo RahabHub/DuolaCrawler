@@ -135,3 +135,158 @@ async def test_retry_job_only_processes_due_and_non_exhausted_deliveries(
         await db_session.refresh(delivery)
     assert [delivery.status for delivery in deliveries] == ["sent", "failed", "failed"]
     assert [delivery.attempt_count for delivery in deliveries] == [2, 1, 5]
+
+
+async def test_report_delivery_respects_each_report_type_subscription(
+    db_session,
+    monkeypatch,
+):
+    now = datetime(2026, 8, 24, 12, 0)
+    reports = [
+        Report(
+            report_type=report_type,
+            title=f"{report_type} report",
+            period_key=f"{report_type}-2026-08",
+            period_start=now - timedelta(days=1),
+            period_end=now,
+        )
+        for report_type in ("daily", "weekly", "monthly")
+    ]
+    users = [
+        User(
+            role="admin",
+            email="daily-off@example.com",
+            daily_report_enabled=False,
+        ),
+        User(
+            role="analyst",
+            email="weekly-off@example.com",
+            weekly_report_enabled=False,
+        ),
+        User(
+            role="analyst",
+            email="monthly-off@example.com",
+            monthly_report_enabled=False,
+        ),
+    ]
+    db_session.add_all([*reports, *users])
+    await db_session.commit()
+    calls = []
+
+    async def fake_send_email(**kwargs):
+        calls.append((kwargs["subject"], kwargs["to_email"]))
+        return True
+
+    monkeypatch.setattr("app.services.report_delivery.send_email", fake_send_email)
+
+    outcomes = [
+        await deliver_report_to_operators(db_session, report, now=now)
+        for report in reports
+    ]
+
+    assert outcomes == [
+        {"sent": 2, "failed": 0, "skipped": 0},
+        {"sent": 2, "failed": 0, "skipped": 0},
+        {"sent": 2, "failed": 0, "skipped": 0},
+    ]
+    assert calls == [
+        ("[学院舆情通报] daily report", "weekly-off@example.com"),
+        ("[学院舆情通报] daily report", "monthly-off@example.com"),
+        ("[学院舆情通报] weekly report", "daily-off@example.com"),
+        ("[学院舆情通报] weekly report", "monthly-off@example.com"),
+        ("[学院舆情通报] monthly report", "daily-off@example.com"),
+        ("[学院舆情通报] monthly report", "weekly-off@example.com"),
+    ]
+
+
+async def test_retry_job_rechecks_current_subscription(db_session, monkeypatch):
+    now = datetime(2026, 8, 24, 14, 0)
+    report = Report(
+        report_type="daily",
+        title="日报",
+        period_key="2026-08-24",
+        period_start=now - timedelta(days=1),
+        period_end=now,
+    )
+    user = User(
+        role="admin",
+        email="unsubscribed@example.com",
+        daily_report_enabled=False,
+    )
+    db_session.add_all([report, user])
+    await db_session.flush()
+    delivery = ReportDelivery(
+        report_id=report.id,
+        recipient_user_id=user.id,
+        recipient_email=user.email,
+        status="failed",
+        attempt_count=1,
+        last_attempt_at=now - timedelta(hours=1),
+    )
+    db_session.add(delivery)
+    await db_session.commit()
+    calls = []
+
+    async def fake_send_email(**kwargs):
+        calls.append(kwargs["to_email"])
+        return True
+
+    monkeypatch.setattr("app.services.report_delivery.send_email", fake_send_email)
+
+    outcome = await retry_failed_report_deliveries(db_session, now=now)
+
+    assert outcome == {"reports": 1, "sent": 0, "failed": 0, "skipped": 1}
+    assert calls == []
+    await db_session.refresh(delivery)
+    assert delivery.status == "cancelled"
+    assert delivery.attempt_count == 1
+    assert delivery.error_message == "用户已关闭此类报告邮件"
+
+
+async def test_retry_job_never_delivers_to_a_reused_email_address(
+    db_session,
+    monkeypatch,
+):
+    now = datetime(2026, 8, 24, 15, 0)
+    report = Report(
+        report_type="weekly",
+        title="周报",
+        period_key="2026-W35",
+        period_start=now - timedelta(days=7),
+        period_end=now,
+    )
+    original_user = User(
+        role="admin",
+        email="new-address@example.com",
+    )
+    replacement_user = User(
+        role="analyst",
+        email="old-address@example.com",
+    )
+    db_session.add_all([report, original_user, replacement_user])
+    await db_session.flush()
+    old_delivery = ReportDelivery(
+        report_id=report.id,
+        recipient_user_id=original_user.id,
+        recipient_email="old-address@example.com",
+        status="failed",
+        attempt_count=1,
+        last_attempt_at=now - timedelta(hours=1),
+    )
+    db_session.add(old_delivery)
+    await db_session.commit()
+    calls = []
+
+    async def fake_send_email(**kwargs):
+        calls.append(kwargs["to_email"])
+        return True
+
+    monkeypatch.setattr("app.services.report_delivery.send_email", fake_send_email)
+
+    outcome = await retry_failed_report_deliveries(db_session, now=now)
+
+    assert outcome == {"reports": 1, "sent": 1, "failed": 0, "skipped": 1}
+    assert calls == ["new-address@example.com"]
+    await db_session.refresh(old_delivery)
+    assert old_delivery.status == "cancelled"
+    assert old_delivery.error_message == "用户接收邮箱已变更"

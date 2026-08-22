@@ -96,6 +96,9 @@ async def get_me(current_user: User = Depends(get_current_user)):
             "nickname": current_user.nickname,
             "email": current_user.email,
             "role": current_user.role,
+            "daily_report_enabled": current_user.daily_report_enabled,
+            "weekly_report_enabled": current_user.weekly_report_enabled,
+            "monthly_report_enabled": current_user.monthly_report_enabled,
             "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
         },
     }
@@ -109,16 +112,36 @@ async def update_me(
         max_length=200,
         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
     ),
+    daily_report_enabled: Optional[bool] = Query(None),
+    weekly_report_enabled: Optional[bool] = Query(None),
+    monthly_report_enabled: Optional[bool] = Query(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """更新自己的昵称或邮箱。"""
+    """更新自己的资料与报告邮件订阅设置。"""
     if nickname is not None:
         current_user.nickname = nickname
     if email is not None:
         current_user.email = email
+    if daily_report_enabled is not None:
+        current_user.daily_report_enabled = daily_report_enabled
+    if weekly_report_enabled is not None:
+        current_user.weekly_report_enabled = weekly_report_enabled
+    if monthly_report_enabled is not None:
+        current_user.monthly_report_enabled = monthly_report_enabled
     await db.commit()
-    return {"code": 0, "data": {"nickname": current_user.nickname, "email": current_user.email}}
+    return {
+        "code": 0,
+        "data": {
+            "id": current_user.id,
+            "nickname": current_user.nickname,
+            "email": current_user.email,
+            "role": current_user.role,
+            "daily_report_enabled": current_user.daily_report_enabled,
+            "weekly_report_enabled": current_user.weekly_report_enabled,
+            "monthly_report_enabled": current_user.monthly_report_enabled,
+        },
+    }
 
 
 # ============================================================

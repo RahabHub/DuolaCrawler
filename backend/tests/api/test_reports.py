@@ -78,6 +78,11 @@ async def test_report_list_exposes_version_events_and_delivery_summary(
             recipient_email="failed@example.com",
             status="failed",
         ),
+        ReportDelivery(
+            report_id=report.id,
+            recipient_email="cancelled@example.com",
+            status="cancelled",
+        ),
     ])
     await db_session.commit()
 
@@ -92,4 +97,9 @@ async def test_report_list_exposes_version_events_and_delivery_summary(
     assert item["version"] == 2
     assert item["event_count"] == 3
     assert item["attention_event_count"] == 1
-    assert item["delivery"] == {"sent": 1, "failed": 1, "pending": 0}
+    assert item["delivery"] == {
+        "sent": 1,
+        "failed": 1,
+        "pending": 0,
+        "cancelled": 1,
+    }

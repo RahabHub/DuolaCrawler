@@ -17,7 +17,7 @@ class User(Base):
     """
     系统用户。
     通过管理员生成的一次性邀请 token 登录，无需密码。
-    用户登录后填写邮箱以接收告警通知。
+    用户登录后填写邮箱，并独立管理报告邮件订阅。
     """
 
     __tablename__ = "users"
@@ -37,6 +37,27 @@ class User(Base):
     )
     nickname = Column(String(100), nullable=True, comment="用户自设昵称")
     email = Column(String(200), nullable=True, comment="接收告警的邮箱")
+    daily_report_enabled = Column(
+        Boolean,
+        default=True,
+        server_default="1",
+        nullable=False,
+        comment="是否接收日报邮件",
+    )
+    weekly_report_enabled = Column(
+        Boolean,
+        default=True,
+        server_default="1",
+        nullable=False,
+        comment="是否接收周报邮件",
+    )
+    monthly_report_enabled = Column(
+        Boolean,
+        default=True,
+        server_default="1",
+        nullable=False,
+        comment="是否接收月报邮件",
+    )
     role = Column(
         String(20),
         default="viewer",

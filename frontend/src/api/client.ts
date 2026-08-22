@@ -79,7 +79,20 @@ export async function downloadAuthenticated(path: string, filename: string) {
 // ============ 认证 ============
 
 export interface UserInfo {
-  id: number; nickname: string; email: string; role: string;
+  id: number;
+  nickname: string | null;
+  email: string | null;
+  role: string;
+  daily_report_enabled: boolean;
+  weekly_report_enabled: boolean;
+  monthly_report_enabled: boolean;
+}
+export interface UserUpdate {
+  nickname?: string;
+  email?: string;
+  daily_report_enabled?: boolean;
+  weekly_report_enabled?: boolean;
+  monthly_report_enabled?: boolean;
 }
 export async function login(token: string) {
   const response = await fetch(`${BASE_URL}/api/v1/auth/login`, {
@@ -104,10 +117,11 @@ export async function logout() {
 export function fetchMe() {
   return request<UserInfo>("/api/v1/users/me");
 }
-export function updateMe(nickname?: string, email?: string) {
+export function updateMe(updates: UserUpdate) {
   const params = new URLSearchParams();
-  if (nickname) params.set("nickname", nickname);
-  if (email) params.set("email", email);
+  Object.entries(updates).forEach(([key, value]) => {
+    if (value !== undefined) params.set(key, String(value));
+  });
   return request<UserInfo>(`/api/v1/users/update?${params}`, { method: "PUT" });
 }
 
@@ -395,6 +409,7 @@ export interface ReportDeliverySummary {
   sent: number;
   failed: number;
   pending: number;
+  cancelled: number;
 }
 
 export interface ReportStats {

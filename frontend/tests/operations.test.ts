@@ -1,5 +1,5 @@
 /**
- * 低值守工作台的告警分层逻辑测试。
+ * 前端关键交互与低值守工作台回归测试。
  * Author: Rahab
  */
 
@@ -123,7 +123,9 @@ test("report center presents daily briefs, event coverage and delivery health", 
   assert.match(pageSource, /label:\s*"日报",\s*value:\s*"daily"/);
   assert.match(pageSource, /event_count/);
   assert.match(pageSource, /delivery\.failed/);
+  assert.match(pageSource, /delivery\.cancelled/);
   assert.match(pageSource, /detail\.full_content/);
+  assert.match(clientSource, /cancelled:\s*number/);
   assert.match(clientSource, /attention_event_count/);
   assert.match(clientSource, /delivery:\s*ReportDeliverySummary/);
 });
@@ -198,4 +200,25 @@ test("authentication keeps bearer credentials out of browser storage", async () 
   assert.doesNotMatch(clientSource, /localStorage/);
   assert.match(clientSource, /credentials:\s*"include"/);
   assert.match(clientSource, /duola_authenticated/);
+});
+
+test("settings exposes independent report email subscriptions", async () => {
+  const [settingsSource, clientSource] = await Promise.all([
+    readFile(new URL("../src/pages/SettingsPage.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/api/client.ts", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(settingsSource, /邮件订阅/);
+  assert.match(settingsSource, /日报邮件/);
+  assert.match(settingsSource, /周报邮件/);
+  assert.match(settingsSource, /月报邮件/);
+  assert.match(settingsSource, /风险告警邮件不受这些开关影响/);
+  assert.match(settingsSource, /<Switch/);
+  assert.match(settingsSource, /subscriptionsHydrated/);
+  assert.match(settingsSource, /me\?\.role === "admin"/);
+  assert.match(settingsSource, /me\?\.role === "analyst"/);
+  assert.doesNotMatch(settingsSource, /me\?\.role !== "viewer"/);
+  assert.match(clientSource, /daily_report_enabled:\s*boolean/);
+  assert.match(clientSource, /weekly_report_enabled:\s*boolean/);
+  assert.match(clientSource, /monthly_report_enabled:\s*boolean/);
 });

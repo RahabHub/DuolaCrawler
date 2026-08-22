@@ -185,3 +185,47 @@ def test_conversation_migration_adds_event_memory_and_message_metadata(
     }
     assert {"event_id", "context_summary"}.issubset(conversation_columns)
     assert "extra_data" in message_columns
+
+
+def test_report_subscription_migration_enables_existing_users_by_default(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "legacy-users.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            INSERT INTO users (token, role)
+            VALUES ('legacy-user-token', 'analyst')
+        """))
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("users")}
+    assert {
+        "daily_report_enabled",
+        "weekly_report_enabled",
+        "monthly_report_enabled",
+    }.issubset(columns)
+    with engine.connect() as connection:
+        preferences = connection.execute(text("""
+            SELECT daily_report_enabled,
+                   weekly_report_enabled,
+                   monthly_report_enabled
+            FROM users
+        """)).mappings().one()
+    assert preferences == {
+        "daily_report_enabled": 1,
+        "weekly_report_enabled": 1,
+        "monthly_report_enabled": 1,
+    }

@@ -26,7 +26,7 @@ REPORTS_DIR = Path(__file__).parent.parent.parent.parent / "reports"
 
 def _delivery_summary(report: Report) -> dict[str, int]:
     """汇总报告投递结果，避免列表接口暴露收件人信息。"""
-    summary = {"sent": 0, "failed": 0, "pending": 0}
+    summary = {"sent": 0, "failed": 0, "pending": 0, "cancelled": 0}
     for delivery in report.deliveries:
         status = delivery.status if delivery.status in summary else "pending"
         summary[status] += 1

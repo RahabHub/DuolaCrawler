@@ -161,6 +161,11 @@ function ReportsPage() {
                         已发送 {r.delivery.sent}
                       </Tag>
                     ) : null}
+                    {r.delivery.cancelled > 0 ? (
+                      <Tag icon={<MailOutlined />}>
+                        已取消 {r.delivery.cancelled}
+                      </Tag>
+                    ) : null}
                   </Space>
                   <Text strong style={{ display: "block", marginTop: 4 }}>{r.title}</Text>
                   <Text type="secondary">{r.summary?.slice(0, 120)}</Text>
@@ -226,11 +231,22 @@ function ReportsPage() {
                 {dayjs(detail.generated_at).format("YYYY-MM-DD HH:mm")}
               </Descriptions.Item>
               <Descriptions.Item label="投递状态">
-                {detail.delivery.failed > 0 ? (
-                  <Text type="danger">{detail.delivery.failed} 个失败，系统将自动重试</Text>
-                ) : detail.delivery.sent > 0 ? (
-                  <Text type="success">已送达 {detail.delivery.sent} 人</Text>
-                ) : "未配置收件人"}
+                <Space size="small" wrap>
+                  {detail.delivery.failed > 0 ? (
+                    <Text type="danger">{detail.delivery.failed} 个失败，系统将自动重试</Text>
+                  ) : null}
+                  {detail.delivery.sent > 0 ? (
+                    <Text type="success">已送达 {detail.delivery.sent} 人</Text>
+                  ) : null}
+                  {detail.delivery.cancelled > 0 ? (
+                    <Text type="secondary">已取消 {detail.delivery.cancelled} 人</Text>
+                  ) : null}
+                  {detail.delivery.failed === 0
+                    && detail.delivery.sent === 0
+                    && detail.delivery.cancelled === 0
+                    ? "未配置收件人"
+                    : null}
+                </Space>
               </Descriptions.Item>
             </Descriptions>
             {detail.stats && (

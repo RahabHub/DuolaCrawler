@@ -162,3 +162,51 @@ async def test_login_endpoint_accepts_hashed_token(api_client, db_session):
 
     assert response.status_code == 200
     assert response.json()["data"]["role"] == "analyst"
+
+
+async def test_current_user_updates_independent_report_subscriptions(
+    api_client,
+    db_session,
+):
+    token = "report-preferences-token"
+    user = User(
+        token_hash=digest_token(token),
+        token_prefix="report-p...",
+        nickname="值班员",
+        role="analyst",
+    )
+    db_session.add(user)
+    await db_session.commit()
+
+    response = await api_client.put(
+        "/api/v1/users/update",
+        params={
+            "daily_report_enabled": "false",
+            "weekly_report_enabled": "true",
+            "monthly_report_enabled": "false",
+        },
+        headers={"X-Auth-Token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "id": user.id,
+        "nickname": "值班员",
+        "email": None,
+        "role": "analyst",
+        "daily_report_enabled": False,
+        "weekly_report_enabled": True,
+        "monthly_report_enabled": False,
+    }
+    await db_session.refresh(user)
+    assert user.daily_report_enabled is False
+    assert user.weekly_report_enabled is True
+    assert user.monthly_report_enabled is False
+
+    me_response = await api_client.get(
+        "/api/v1/users/me",
+        headers={"X-Auth-Token": token},
+    )
+    assert me_response.json()["data"]["daily_report_enabled"] is False
+    assert me_response.json()["data"]["weekly_report_enabled"] is True
+    assert me_response.json()["data"]["monthly_report_enabled"] is False

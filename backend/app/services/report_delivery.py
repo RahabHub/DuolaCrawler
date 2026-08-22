@@ -3,6 +3,7 @@
 Author: Rahab
 """
 
+import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
 from html import escape
@@ -14,6 +15,15 @@ from app.config import settings
 from app.models.system import Report, ReportDelivery
 from app.models.user import User
 from app.services.email import send_email
+
+
+logger = logging.getLogger(__name__)
+
+REPORT_SUBSCRIPTION_COLUMNS = {
+    "daily": User.daily_report_enabled,
+    "weekly": User.weekly_report_enabled,
+    "monthly": User.monthly_report_enabled,
+}
 
 
 def _report_email_html(report: Report) -> str:
@@ -43,20 +53,25 @@ async def deliver_report_to_operators(
     *,
     now: datetime | None = None,
     body_html: str | None = None,
-    recipient_emails: set[str] | None = None,
+    recipient_user_ids: set[int] | None = None,
 ) -> dict[str, int]:
-    """投递给管理员和分析员，跳过已成功收件人并重试失败记录。"""
+    """按个人订阅投递给管理员和分析员，并重试失败记录。"""
     current = now or datetime.now()
+    subscription_column = REPORT_SUBSCRIPTION_COLUMNS.get(report.report_type)
+    if subscription_column is None:
+        logger.warning("未知报告类型，已取消邮件投递: %s", report.report_type)
+        return {"sent": 0, "failed": 0, "skipped": 0}
     users_stmt = select(User).where(
         User.email.isnot(None),
         User.email != "",
         User.is_active == True,
         User.role.in_({"admin", "analyst"}),
+        subscription_column.is_(True),
     )
-    if recipient_emails is not None:
-        if not recipient_emails:
+    if recipient_user_ids is not None:
+        if not recipient_user_ids:
             return {"sent": 0, "failed": 0, "skipped": 0}
-        users_stmt = users_stmt.where(User.email.in_(recipient_emails))
+        users_stmt = users_stmt.where(User.id.in_(recipient_user_ids))
     users_result = await db.execute(users_stmt)
     users = list(users_result.scalars().all())
     outcome = {"sent": 0, "failed": 0, "skipped": 0}
@@ -119,7 +134,7 @@ async def retry_failed_report_deliveries(
     max_attempts: int = 5,
     limit: int = 50,
 ) -> dict[str, int]:
-    """重试到期的失败投递，并为单个收件人设置次数上限。"""
+    """按原用户身份重试到期投递，并终止已失效的收件记录。"""
     current = now or datetime.now()
     retry_before = current - timedelta(minutes=retry_after_minutes)
     due_result = await db.execute(
@@ -135,22 +150,57 @@ async def retry_failed_report_deliveries(
         .order_by(ReportDelivery.last_attempt_at, ReportDelivery.id)
         .limit(limit)
     )
-    recipients_by_report: dict[int, set[str]] = defaultdict(set)
+    deliveries_by_report: dict[int, list[ReportDelivery]] = defaultdict(list)
     for delivery in due_result.scalars().all():
-        recipients_by_report[delivery.report_id].add(delivery.recipient_email)
+        deliveries_by_report[delivery.report_id].append(delivery)
 
     outcome = {"reports": 0, "sent": 0, "failed": 0, "skipped": 0}
-    for report_id, recipient_emails in recipients_by_report.items():
+    for report_id, deliveries in deliveries_by_report.items():
         report = await db.get(Report, report_id)
         if report is None:
             continue
+        subscription_column = REPORT_SUBSCRIPTION_COLUMNS.get(report.report_type)
+        eligible_user_ids: set[int] = set()
+        cancelled = 0
+        for delivery in deliveries:
+            user = (
+                await db.get(User, delivery.recipient_user_id)
+                if delivery.recipient_user_id is not None
+                else None
+            )
+            reason = None
+            if user is None:
+                reason = "原收件人不存在"
+            elif not user.is_active:
+                reason = "用户已停用"
+            elif user.role not in {"admin", "analyst"}:
+                reason = "用户不再具备报告接收权限"
+            elif not user.email:
+                reason = "用户未设置接收邮箱"
+            elif subscription_column is None:
+                reason = "报告类型不支持邮件订阅"
+            elif not bool(getattr(user, subscription_column.key)):
+                reason = "用户已关闭此类报告邮件"
+            elif user.email != delivery.recipient_email:
+                reason = "用户接收邮箱已变更"
+                eligible_user_ids.add(user.id)
+            else:
+                eligible_user_ids.add(user.id)
+
+            if reason is not None:
+                delivery.status = "cancelled"
+                delivery.error_message = reason
+                cancelled += 1
+        if cancelled:
+            await db.commit()
         delivery_outcome = await deliver_report_to_operators(
             db,
             report,
             now=current,
-            recipient_emails=recipient_emails,
+            recipient_user_ids=eligible_user_ids,
         )
         outcome["reports"] += 1
         for key in ("sent", "failed", "skipped"):
             outcome[key] += delivery_outcome[key]
+        outcome["skipped"] += cancelled
     return outcome
