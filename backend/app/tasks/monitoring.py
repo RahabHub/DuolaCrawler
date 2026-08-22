@@ -5,7 +5,6 @@ Redis 锁防止同一台服务器上的定时触发与人工触发重叠执行�
 Author: Rahab
 """
 
-import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +15,7 @@ from app.config import settings
 from app.database import async_session_factory
 from app.services.crawl_policy import next_crawl_backoff
 from app.services.monitoring import run_monitoring_cycle
+from app.tasks.async_runtime import run_async_task
 from app.tasks.celery_app import celery_app
 
 MONITORING_LOCK_KEY = "duola:lock:monitoring-cycle"
@@ -137,7 +137,7 @@ def run_monitoring_cycle_task() -> dict:
         return {"status": "skipped", "reason": "monitoring cycle is active"}
 
     try:
-        result = asyncio.run(_run_cycle())
+        result = run_async_task(_run_cycle)
         record_monitoring_outcome(redis_client, result.get("status", "failed"))
         return result
     except Exception:
