@@ -222,3 +222,19 @@ test("settings exposes independent report email subscriptions", async () => {
   assert.match(clientSource, /weekly_report_enabled:\s*boolean/);
   assert.match(clientSource, /monthly_report_enabled:\s*boolean/);
 });
+
+test("post browser restores pagination and filters from the URL after returning", async () => {
+  const source = await readFile(
+    new URL("../src/pages/PostListPage.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(source, /useSearchParams/);
+  assert.match(source, /searchParams\.get\("page"\)/);
+  assert.match(source, /searchParams\.get\("keyword"\)/);
+  assert.match(source, /searchParams\.get\("sentiment"\)/);
+  assert.match(source, /searchParams\.get\("risk_level"\)/);
+  assert.match(source, /searchParams\.get\("xinke_only"\)/);
+  assert.match(source, /setSearchParams/);
+  assert.doesNotMatch(source, /const \[page, setPage\] = useState\(1\)/);
+});

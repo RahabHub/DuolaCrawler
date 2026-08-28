@@ -3,9 +3,9 @@
  * Author: Rahab
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Card, Input, Select, Tag, Space, List, Typography, Skeleton, Empty, Badge, Grid,
 } from "antd";
@@ -28,13 +28,34 @@ const riskColors: Record<string, string> = {
 
 function PostListPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const screens = Grid.useBreakpoint();
-  const [keyword, setKeyword] = useState("");
-  const [searchKeyword, setSearchKeyword] = useState("");
-  const [sentiment, setSentiment] = useState<string>("");
-  const [riskLevel, setRiskLevel] = useState<string>("");
-  const [xinkeOnly, setXinkeOnly] = useState(false);
-  const [page, setPage] = useState(1);
+  const searchKeyword = searchParams.get("keyword") || "";
+  const sentiment = searchParams.get("sentiment") || "";
+  const riskLevel = searchParams.get("risk_level") || "";
+  const xinkeOnly = searchParams.get("xinke_only") === "true";
+  const pageValue = Number(searchParams.get("page") || "1");
+  const page = Number.isInteger(pageValue) && pageValue > 0 ? pageValue : 1;
+  const [keyword, setKeyword] = useState(searchKeyword);
+
+  useEffect(() => {
+    setKeyword(searchKeyword);
+  }, [searchKeyword]);
+
+  const updateListState = (
+    updates: Record<string, string | number | boolean>,
+  ) => {
+    const nextParams = new URLSearchParams(searchParams);
+    for (const [key, value] of Object.entries(updates)) {
+      const isDefaultPage = key === "page" && value === 1;
+      if (value === "" || value === false || isDefaultPage) {
+        nextParams.delete(key);
+      } else {
+        nextParams.set(key, String(value));
+      }
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ["posts", page, searchKeyword, sentiment, riskLevel, xinkeOnly],
@@ -56,7 +77,7 @@ function PostListPage() {
           placeholder="搜索帖子..."
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
-          onSearch={(v) => { setSearchKeyword(v); setPage(1); }}
+          onSearch={(v) => updateListState({ keyword: v, page: 1 })}
           style={{ width: screens.xs ? "100%" : 280 }}
           prefix={<SearchOutlined />}
           allowClear
@@ -65,7 +86,7 @@ function PostListPage() {
         <Select
           placeholder="情感筛选"
           value={sentiment || undefined}
-          onChange={(v) => { setSentiment(v || ""); setPage(1); }}
+          onChange={(v) => updateListState({ sentiment: v || "", page: 1 })}
           allowClear
           style={{ width: 120 }}
           options={[
@@ -78,7 +99,7 @@ function PostListPage() {
         <Select
           placeholder="风险等级"
           value={riskLevel || undefined}
-          onChange={(v) => { setRiskLevel(v || ""); setPage(1); }}
+          onChange={(v) => updateListState({ risk_level: v || "", page: 1 })}
           allowClear
           style={{ width: 120 }}
           options={[
@@ -90,7 +111,7 @@ function PostListPage() {
         />
         <Tag.CheckableTag
           checked={xinkeOnly}
-          onChange={(v) => { setXinkeOnly(v); setPage(1); }}
+          onChange={(v) => updateListState({ xinke_only: v, page: 1 })}
           style={{ padding: "4px 12px", border: "1px solid #d9d9d9" }}
         >
           仅信科院
@@ -106,7 +127,7 @@ function PostListPage() {
           dataSource={data.items}
           pagination={{
             current: page, total: data.total, pageSize: 20,
-            onChange: (p) => setPage(p),
+            onChange: (p) => updateListState({ page: p }),
           }}
           renderItem={(post: PostItem) => (
             <Card
