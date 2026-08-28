@@ -229,3 +229,59 @@ def test_report_subscription_migration_enables_existing_users_by_default(
         "weekly_report_enabled": 1,
         "monthly_report_enabled": 1,
     }
+
+
+def test_comment_thread_migration_adds_relationship_and_backfill_fields(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "legacy-comments.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE posts (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                createtime DATETIME NOT NULL,
+                commentsum INTEGER
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE comments (
+                id INTEGER PRIMARY KEY,
+                post_id INTEGER NOT NULL,
+                user_id INTEGER,
+                name TEXT NOT NULL,
+                username VARCHAR(100),
+                createtime DATETIME
+            )
+        """))
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    inspector = inspect(engine)
+    post_columns = {
+        column["name"] for column in inspector.get_columns("posts")
+    }
+    comment_columns = {
+        column["name"] for column in inspector.get_columns("comments")
+    }
+    assert {
+        "comment_structure_cursor",
+        "comment_structure_synced_at",
+    }.issubset(post_columns)
+    assert {
+        "root_comment_id",
+        "reply_to_user_id",
+        "reply_to_username",
+    }.issubset(comment_columns)

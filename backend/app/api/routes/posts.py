@@ -24,6 +24,60 @@ router = APIRouter(
 )
 
 
+def _serialize_comment(comment: Comment, post_author_id: int) -> dict:
+    """将评论转换为前端稳定使用的数据结构。"""
+    reply_to = None
+    if comment.reply_to_user_id is not None or comment.reply_to_username:
+        reply_to = {
+            "user_id": comment.reply_to_user_id,
+            "username": comment.reply_to_username,
+        }
+
+    return {
+        "id": comment.id,
+        "user_id": comment.user_id,
+        "name": comment.name,
+        "username": comment.username,
+        "zan": comment.zan,
+        "createtime": (
+            comment.createtime.isoformat() if comment.createtime else None
+        ),
+        "sentiment_label": comment.sentiment_label,
+        "is_post_author": comment.user_id == post_author_id,
+        "reply_to": reply_to,
+        "replies": [],
+    }
+
+
+def _build_comment_threads(
+    comments: list[Comment],
+    post_author_id: int,
+) -> list[dict]:
+    """按一级评论归并回复；上游根评论缺失时保留孤立回复。"""
+    threads = []
+    thread_by_id = {}
+
+    for comment in comments:
+        if comment.root_comment_id is not None:
+            continue
+        item = _serialize_comment(comment, post_author_id)
+        threads.append(item)
+        thread_by_id[comment.id] = item
+
+    for comment in comments:
+        if comment.root_comment_id is None:
+            continue
+        item = _serialize_comment(comment, post_author_id)
+        root = thread_by_id.get(comment.root_comment_id)
+        if root is None:
+            # 历史数据可能尚未补齐根评论，不能因此隐藏已有内容。
+            threads.append(item)
+            continue
+        root["replies"].append(item)
+
+    return threads
+
+
 @router.get("")
 async def list_posts(
     page: int = Query(1, ge=1, description="页码"),
@@ -145,6 +199,7 @@ async def get_post_detail(
 
     # 评论已在 relationship 中预加载 (selectin)
     comments = post.comments or []
+    comment_threads = _build_comment_threads(comments, post.user_id)
 
     return {
         "code": 0,
@@ -161,6 +216,7 @@ async def get_post_detail(
             "zansum": post.zansum,
             "sharenum": post.sharenum,
             "images": post.images,
+            "local_images": post.local_images,
             "is_xinke_relevant": post.is_xinke_relevant,
             "xinke_match_keywords": post.xinke_match_keywords,
             "xinke_match_method": post.xinke_match_method,
@@ -171,17 +227,8 @@ async def get_post_detail(
             "risk_summary": post.risk_summary,
             "user_level": post.user_level,
             "user_gender": post.user_gender,
-            "comments": [
-                {
-                    "id": c.id,
-                    "name": c.name,
-                    "username": c.username,
-                    "zan": c.zan,
-                    "createtime": c.createtime.isoformat() if c.createtime else None,
-                    "sentiment_label": c.sentiment_label,
-                }
-                for c in comments
-            ],
+            "comment_count": len(comments),
+            "comments": comment_threads,
         },
     }
 

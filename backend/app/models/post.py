@@ -70,6 +70,18 @@ class Post(Base):
         nullable=True,
         comment="最近一次确认本地评论数量一致的时间",
     )
+    comment_structure_cursor = Column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+        comment="历史评论关系补齐所用的上游分页游标",
+    )
+    comment_structure_synced_at = Column(
+        DateTime,
+        nullable=True,
+        comment="最近一次完整补齐评论关系的时间",
+    )
     zansum = Column(Integer, default=0, comment="点赞数")
     sharenum = Column(Integer, default=0, comment="分享数")
 
@@ -144,6 +156,21 @@ class Comment(Base):
     user_id = Column(Integer, nullable=True)
     name = Column(Text, nullable=False, comment="评论内容 (明文)")
     username = Column(String(100), nullable=True, comment="评论人昵称")
+    root_comment_id = Column(
+        Integer,
+        nullable=True,
+        comment="回复所属的一级评论 ID；一级评论为空",
+    )
+    reply_to_user_id = Column(
+        Integer,
+        nullable=True,
+        comment="被直接回复的上游用户 ID",
+    )
+    reply_to_username = Column(
+        String(100),
+        nullable=True,
+        comment="被直接回复者昵称",
+    )
     zan = Column(Integer, default=0, comment="点赞数")
     createtime = Column(DateTime, nullable=True)
 
@@ -157,6 +184,7 @@ class Comment(Base):
     __table_args__ = (
         Index("idx_comments_post_id", "post_id"),
         Index("idx_comments_createtime", "createtime"),
+        Index("idx_comments_thread", "post_id", "root_comment_id"),
     )
 
 

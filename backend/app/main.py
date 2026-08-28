@@ -122,19 +122,31 @@ async def health_check():
 
 
 @app.get("/api/stats")
-async def quick_stats(_current_user = Depends(get_current_user)):
+async def quick_stats(
+    _current_user = Depends(get_current_user),
+    db = Depends(get_db),
+):
     from sqlalchemy import text
-    async with async_session_factory() as db:
-        total = await db.execute(text("SELECT COUNT(*) FROM posts"))
-        xinke = await db.execute(text("SELECT COUNT(*) FROM posts WHERE is_xinke_relevant = 1"))
-        alerts = await db.execute(text("SELECT COUNT(*) FROM alerts WHERE status = 'new'"))
-        last = await db.execute(text("SELECT MAX(finished_at) FROM crawl_logs WHERE status = 'success'"))
-        return {
-            "total_posts": total.scalar(),
-            "xinke_posts": xinke.scalar(),
-            "new_alerts": alerts.scalar(),
-            "last_crawl_time": str(last.scalar()) if last.scalar() else None,
-        }
+
+    total = await db.execute(text("SELECT COUNT(*) FROM posts"))
+    xinke = await db.execute(
+        text("SELECT COUNT(*) FROM posts WHERE is_xinke_relevant = 1")
+    )
+    alerts = await db.execute(
+        text("SELECT COUNT(*) FROM alerts WHERE status = 'new'")
+    )
+    last = await db.execute(
+        text(
+            "SELECT MAX(finished_at) FROM crawl_logs "
+            "WHERE status = 'success'"
+        )
+    )
+    return {
+        "total_posts": total.scalar(),
+        "xinke_posts": xinke.scalar(),
+        "new_alerts": alerts.scalar(),
+        "last_crawl_time": str(last.scalar()) if last.scalar() else None,
+    }
 
 
 @app.post("/api/v1/auth/login")

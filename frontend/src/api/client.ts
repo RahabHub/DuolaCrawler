@@ -296,6 +296,27 @@ export interface PostItem {
   sentiment_label: string; sentiment_score: number | null;
   risk_level: string; risk_summary: string | null; user_level: number; user_gender: number;
 }
+export interface PostComment {
+  id: number;
+  user_id: number | null;
+  name: string;
+  username: string | null;
+  zan: number;
+  createtime: string | null;
+  sentiment_label: string;
+  is_post_author: boolean;
+  reply_to: {
+    user_id: number | null;
+    username: string | null;
+  } | null;
+  replies: PostComment[];
+}
+export interface PostDetail extends PostItem {
+  xinke_match_method: string | null;
+  risk_categories: string[] | null;
+  comment_count: number;
+  comments: PostComment[];
+}
 export interface PostListData { items: PostItem[]; total: number; page: number; page_size: number; }
 export function fetchPosts(params: Record<string, string | number | boolean>) {
   const qs = new URLSearchParams();
@@ -305,7 +326,7 @@ export function fetchPosts(params: Record<string, string | number | boolean>) {
   return request<PostListData>(`/api/v1/posts?${qs}`);
 }
 export function fetchPostDetail(postId: number) {
-  return request<any>(`/api/v1/posts/${postId}`);
+  return request<PostDetail>(`/api/v1/posts/${postId}`);
 }
 
 // ============ Agent ============

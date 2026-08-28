@@ -238,3 +238,19 @@ test("post browser restores pagination and filters from the URL after returning"
   assert.match(source, /setSearchParams/);
   assert.doesNotMatch(source, /const \[page, setPage\] = useState\(1\)/);
 });
+
+test("post detail renders reply threads and identifies the post author", async () => {
+  const [pageSource, clientSource] = await Promise.all([
+    readFile(new URL("../src/pages/PostDetailPage.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/api/client.ts", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(pageSource, /comment\.replies/);
+  assert.match(pageSource, /comment\.is_post_author/);
+  assert.match(pageSource, /comment\.reply_to/);
+  assert.match(pageSource, /贴主/);
+  assert.match(pageSource, /回复/);
+  assert.match(clientSource, /interface PostComment/);
+  assert.match(clientSource, /reply_to:/);
+  assert.match(clientSource, /replies: PostComment\[\]/);
+});

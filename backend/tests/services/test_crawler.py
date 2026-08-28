@@ -248,6 +248,8 @@ async def test_comment_sync_saves_new_reply_under_a_known_parent(
                 "comments": [
                     {
                         "id": 401,
+                        "user_id": 7,
+                        "username": "父评论者",
                         "name": "已同步的父评论",
                         "comments": [
                             {
@@ -255,6 +257,9 @@ async def test_comment_sync_saves_new_reply_under_a_known_parent(
                                 "user_id": 9,
                                 "username": "新回复者",
                                 "name": "这是刚出现的嵌套回复",
+                                "comments_id": 401,
+                                "touser_id": 7,
+                                "touser": {"nickname": "父评论者"},
                                 "createtime": 1_700_000_100,
                             },
                         ],
@@ -272,11 +277,19 @@ async def test_comment_sync_saves_new_reply_under_a_known_parent(
     )
 
     reply = await db_session.get(Comment, 402)
+    parent = await db_session.get(Comment, 401)
     assert result.new_count == 1
     assert result.needs_reconciliation is False
+    assert parent is not None
+    assert parent.user_id == 7
+    assert parent.username == "父评论者"
+    assert parent.root_comment_id is None
     assert reply is not None
     assert reply.post_id == 24
     assert reply.name == "这是刚出现的嵌套回复"
+    assert reply.root_comment_id == 401
+    assert reply.reply_to_user_id == 7
+    assert reply.reply_to_username == "父评论者"
 
 
 async def test_comment_count_growth_scans_past_known_parent_pages(
@@ -409,3 +422,113 @@ async def test_historical_recheck_caps_total_comment_page_requests(
     await crawler.recheck_historical_comments(db_session, request_budget=3)
 
     assert len(requested_pages) == 3
+
+
+async def test_comment_structure_backfill_resumes_from_persisted_cursor(
+    db_session,
+    monkeypatch,
+):
+    post = Post(
+        id=29,
+        user_id=88,
+        name="需要自动补齐评论关系的帖子",
+        createtime=datetime(2026, 7, 1),
+        commentsum=2,
+    )
+    db_session.add_all([
+        post,
+        Comment(id=701, post_id=29, name="已有一级评论"),
+        Comment(id=702, post_id=29, name="已有回复"),
+    ])
+    await db_session.commit()
+    requested_start_ids = []
+    pages = {
+        0: [
+            {
+                "id": 701,
+                "user_id": 31,
+                "username": "一级评论者",
+                "name": "已有一级评论",
+                "comments": [
+                    {
+                        "id": 702,
+                        "user_id": 88,
+                        "username": "贴主昵称",
+                        "name": "已有回复",
+                        "comments_id": 701,
+                        "touser_id": 31,
+                        "touser": {"nickname": "一级评论者"},
+                    },
+                ],
+            },
+        ],
+        701: [],
+    }
+
+    def fake_get(url, *, headers, params, timeout):
+        start_id = params["startid"]
+        requested_start_ids.append(start_id)
+        return _FakeResponse({"data": {"comments": pages[start_id]}})
+
+    monkeypatch.setattr(crawler.requests, "get", fake_get)
+
+    first = await crawler.backfill_comment_structures(
+        db_session,
+        request_budget=1,
+    )
+    await db_session.refresh(post)
+    assert first == (1, 1)
+    assert post.comment_structure_cursor == 701
+    assert post.comment_structure_synced_at is None
+
+    second = await crawler.backfill_comment_structures(
+        db_session,
+        request_budget=1,
+    )
+    await db_session.refresh(post)
+    reply = await db_session.get(Comment, 702)
+    assert second == (1, 1)
+    assert requested_start_ids == [0, 701]
+    assert post.comment_structure_cursor == 0
+    assert post.comment_structure_synced_at is not None
+    assert reply is not None
+    assert reply.root_comment_id == 701
+    assert reply.reply_to_username == "一级评论者"
+
+
+async def test_crawl_cycle_shares_comment_budget_with_structure_backfill(
+    db_session,
+    monkeypatch,
+):
+    budgets = {}
+
+    async def no_topics(db):
+        return 0
+
+    async def no_posts(db):
+        return 0, 0
+
+    async def no_hot_ranking(db):
+        return 0
+
+    async def fake_backfill(db, *, request_budget):
+        budgets["structure"] = request_budget
+        return 2, 3
+
+    async def fake_recheck(db, *, request_budget):
+        budgets["recheck"] = request_budget
+        return 4, 1
+
+    monkeypatch.setattr(crawler, "crawl_topics", no_topics)
+    monkeypatch.setattr(crawler, "crawl_posts", no_posts)
+    monkeypatch.setattr(crawler, "crawl_hot_ranking", no_hot_ranking)
+    monkeypatch.setattr(crawler, "backfill_comment_structures", fake_backfill)
+    monkeypatch.setattr(crawler, "recheck_historical_comments", fake_recheck)
+
+    result = await crawler.run_crawl_cycle(db_session)
+
+    assert budgets == {"structure": 3, "recheck": 7}
+    assert result["comment_structures_rechecked"] == 2
+    assert result["comment_structure_pages"] == 3
+    assert result["comments_rechecked"] == 4
+    assert result["comments_new"] == 1

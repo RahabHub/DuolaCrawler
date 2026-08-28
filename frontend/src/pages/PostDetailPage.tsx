@@ -10,13 +10,59 @@ import {
 } from "antd";
 import { ArrowLeftOutlined, FireOutlined, MessageOutlined, LikeOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
-import { fetchPostDetail } from "../api/client";
+import { fetchPostDetail, type PostComment } from "../api/client";
 
 const { Text, Paragraph } = Typography;
 
 const sentimentColors: Record<string, string> = {
   positive: "#16a34a", negative: "#e74c3c", neutral: "#64748b", urgent: "#dc2626", unknown: "default",
 };
+
+function CommentEntry({
+  comment,
+  isReply = false,
+}: {
+  comment: PostComment;
+  isReply?: boolean;
+}) {
+  const username = comment.username || "匿名用户";
+
+  return (
+    <div style={{ width: "100%" }}>
+      <Space size={6} wrap style={{ marginBottom: 6 }}>
+        <Text strong>{username}</Text>
+        {comment.is_post_author && (
+          <Tag color="gold" style={{ marginInlineEnd: 0 }}>贴主</Tag>
+        )}
+        {isReply && comment.reply_to?.username && (
+          <Text type="secondary">
+            回复 <Text strong>{comment.reply_to.username}</Text>
+          </Text>
+        )}
+        {comment.createtime && (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {dayjs(comment.createtime).format("MM-DD HH:mm")}
+          </Text>
+        )}
+      </Space>
+      <Paragraph
+        style={{
+          margin: 0,
+          color: "var(--ant-color-text)",
+          lineHeight: 1.7,
+          whiteSpace: "pre-wrap",
+        }}
+      >
+        {comment.name}
+      </Paragraph>
+      {comment.zan > 0 && (
+        <Text type="secondary" style={{ display: "block", marginTop: 6, fontSize: 12 }}>
+          <LikeOutlined /> {comment.zan}
+        </Text>
+      )}
+    </div>
+  );
+}
 
 function PostDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -110,7 +156,7 @@ function PostDetailPage() {
       </Card>
 
       {/* 图片 */}
-      {(post.local_images?.length > 0 || post.images?.length > 0) && (
+      {((post.local_images?.length ?? 0) > 0 || (post.images?.length ?? 0) > 0) && (
         <Card title="图片" style={{ marginTop: 16 }}>
           <Image.PreviewGroup>
             <Space wrap>
@@ -126,16 +172,45 @@ function PostDetailPage() {
       )}
 
       {/* 评论 */}
-      <Card title={`评论 (${post.comments?.length || 0})`} style={{ marginTop: 16 }}>
+      <Card
+        title={`评论 (${post.comment_count || 0})`}
+        extra={post.commentsum > post.comment_count ? (
+          <Text type="secondary">平台显示 {post.commentsum} 条，关系正在自动补齐</Text>
+        ) : null}
+        style={{ marginTop: 16 }}
+      >
         {post.comments?.length > 0 ? (
           <List
             dataSource={post.comments}
-            renderItem={(c: any) => (
-              <List.Item>
-                <List.Item.Meta
-                  title={<Space>{c.username} <Text type="secondary">{dayjs(c.createtime).format("MM-DD HH:mm")}</Text></Space>}
-                  description={c.name}
-                />
+            renderItem={(comment: PostComment) => (
+              <List.Item style={{ display: "block", paddingBlock: 18 }}>
+                <CommentEntry comment={comment} />
+                {comment.replies.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 14,
+                      marginLeft: 18,
+                      padding: "4px 14px",
+                      borderLeft: "3px solid var(--ant-color-primary-border)",
+                      borderRadius: "0 10px 10px 0",
+                      background: "var(--ant-color-fill-quaternary)",
+                    }}
+                  >
+                    {comment.replies.map((reply, index) => (
+                      <div
+                        key={reply.id}
+                        style={{
+                          paddingBlock: 12,
+                          borderBottom: index < comment.replies.length - 1
+                            ? "1px solid var(--ant-color-border-secondary)"
+                            : "none",
+                        }}
+                      >
+                        <CommentEntry comment={reply} isReply />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </List.Item>
             )}
           />

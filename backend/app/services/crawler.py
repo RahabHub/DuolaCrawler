@@ -350,12 +350,16 @@ class CommentSyncResult:
     needs_reconciliation: bool
 
 
-def _iter_comment_tree(comment: dict):
-    """按父评论、回复的顺序展开上游嵌套评论树。"""
-    yield comment
+def _iter_comment_tree(
+    comment: dict,
+    root_comment_id: int | None = None,
+):
+    """按一级评论、回复顺序展开上游评论，并保留评论串根节点。"""
+    yield comment, root_comment_id
+    child_root_id = root_comment_id or comment.get("id")
     for reply in comment.get("comments") or []:
         if isinstance(reply, dict):
-            yield from _iter_comment_tree(reply)
+            yield from _iter_comment_tree(reply, child_root_id)
 
 
 async def sync_post_comments(
@@ -364,24 +368,26 @@ async def sync_post_comments(
     expected_count: int | None = None,
     max_pages: int = 10,
     reconcile: bool = False,
+    start_id: int = 0,
+    structure_backfill: bool = False,
 ) -> CommentSyncResult:
     """
     从最新评论方向增量同步；普通模式遇到本地已知评论后停止。
 
     对账模式会穿过已知评论继续翻页，用于补齐短期失败或分页边界造成的
-    历史缺口，但仍受最大页数与上游总数约束。
+    历史缺口，但仍受最大页数与上游总数约束。关系补齐模式会从持久化
+    游标继续扫描，直到上游返回空页后标记完成。
     """
-    r = await db.execute(
-        select(Comment.id).where(Comment.post_id == post_id)
-    )
-    known_ids = set(r.scalars().all())
+    r = await db.execute(select(Comment).where(Comment.post_id == post_id))
+    known_comments = {comment.id: comment for comment in r.scalars().all()}
+    known_ids = set(known_comments)
     initial_local_count = len(known_ids)
 
     new_count = 0
     pages_fetched = 0
     reached_known = False
-    start_id = 0
     seen_remote_ids: set[int] = set()
+    structure_complete = False
 
     for _ in range(max_pages):
         url = f"{BASE_ALI}/api/Wxpostv2/getCommentByPagev2"
@@ -396,39 +402,71 @@ async def sync_post_comments(
         comments = data.get("data", {}).get("comments", [])
         pages_fetched += 1
         if not comments:
+            structure_complete = structure_backfill
             break
 
         for top_level_comment in comments:
             top_level_id = top_level_comment["id"]
             top_level_known = top_level_id in known_ids
-            for c in _iter_comment_tree(top_level_comment):
+            for c, root_comment_id in _iter_comment_tree(top_level_comment):
                 comment_id = c.get("id")
                 if comment_id is None:
                     continue
-                if comment_id in known_ids or comment_id in seen_remote_ids:
+                if comment_id in seen_remote_ids:
                     continue
                 seen_remote_ids.add(comment_id)
+
+                raw_root_id = c.get("comments_id")
+                resolved_root_id = (
+                    None
+                    if root_comment_id is None
+                    else raw_root_id or root_comment_id
+                )
+                reply_to = c.get("touser") or {}
+                metadata = {
+                    "user_id": c.get("user_id"),
+                    "username": c.get("username"),
+                    "root_comment_id": resolved_root_id,
+                    "reply_to_user_id": (
+                        c.get("touser_id")
+                        if resolved_root_id is not None
+                        else None
+                    ),
+                    "reply_to_username": (
+                        reply_to.get("nickname")
+                        if resolved_root_id is not None
+                        else None
+                    ),
+                }
+
+                existing_comment = known_comments.get(comment_id)
+                if existing_comment is not None:
+                    for field, value in metadata.items():
+                        if value is not None or field.startswith("reply_to"):
+                            setattr(existing_comment, field, value)
+                    continue
 
                 comment = Comment(
                     id=comment_id,
                     post_id=post_id,
-                    user_id=c.get("user_id"),
                     name=c.get("name", ""),
-                    username=c.get("username"),
                     zan=c.get("zan", 0),
                     createtime=(
                         _dt_from_timestamp(c["createtime"])
                         if c.get("createtime")
                         else None
                     ),
+                    **metadata,
                 )
                 db.add(comment)
+                known_comments[comment_id] = comment
                 new_count += 1
 
             if top_level_known:
                 reached_known = True
                 if (
                     not reconcile
+                    and not structure_backfill
                     and (
                         expected_count is None
                         or initial_local_count + new_count >= expected_count
@@ -439,6 +477,7 @@ async def sync_post_comments(
         if (
             reached_known
             and not reconcile
+            and not structure_backfill
             and (
                 expected_count is None
                 or initial_local_count + new_count >= expected_count
@@ -449,6 +488,7 @@ async def sync_post_comments(
         if (
             expected_count is not None
             and initial_local_count + new_count >= expected_count
+            and not structure_backfill
         ):
             break
 
@@ -469,6 +509,10 @@ async def sync_post_comments(
         # 本地永久存档可能包含上游后来删除的评论，数量不少于上游即完成对账。
         if expected_count is not None and local_count >= expected_count:
             post.comments_last_reconciled_at = now
+        if structure_backfill:
+            post.comment_structure_cursor = 0 if structure_complete else start_id
+            if structure_complete:
+                post.comment_structure_synced_at = now
 
     await db.commit()
     return CommentSyncResult(
@@ -483,6 +527,53 @@ async def _fetch_new_comments(db: AsyncSession, post_id: int) -> int:
     """兼容旧调用点，返回新增评论数量。"""
     result = await sync_post_comments(db, post_id)
     return result.new_count
+
+
+async def backfill_comment_structures(
+    db: AsyncSession,
+    *,
+    request_budget: int = 3,
+) -> tuple[int, int]:
+    """在固定页请求预算内自动续扫尚未补齐关系的历史评论。"""
+    if request_budget <= 0:
+        return 0, 0
+
+    result = await db.execute(
+        select(Post)
+        .where(
+            Post.is_deleted == False,
+            Post.commentsum > 0,
+            Post.comment_structure_synced_at.is_(None),
+        )
+        .order_by(Post.first_crawled_at.asc(), Post.id.asc())
+        .limit(request_budget)
+    )
+    posts = list(result.scalars().all())
+    checked = 0
+    pages_fetched = 0
+    remaining_requests = request_budget
+
+    for post in posts:
+        if remaining_requests <= 0:
+            break
+        sync_result = await sync_post_comments(
+            db,
+            post.id,
+            expected_count=(
+                post.remote_comment_count
+                if post.remote_comment_count is not None
+                else post.commentsum
+            ),
+            max_pages=remaining_requests,
+            start_id=post.comment_structure_cursor or 0,
+            structure_backfill=True,
+        )
+        checked += 1
+        consumed = max(sync_result.pages_fetched, 1)
+        pages_fetched += consumed
+        remaining_requests -= consumed
+
+    return checked, pages_fetched
 
 
 async def recheck_historical_comments(
@@ -545,14 +636,18 @@ async def recheck_historical_comments(
 
 async def run_crawl_cycle(db: AsyncSession) -> dict:
     """
-    执行一轮完整爬取：话题同步 → 帖子采集 → 热榜快照 → 历史评论回访。
+    执行一轮完整爬取：话题 → 帖子 → 热榜 → 评论关系补齐 → 历史回访。
     每步独立提交，单步失败不影响其他步骤。
     """
+    comment_request_budget = 10
+    structure_request_budget = 3
     result = {
         "posts_new": 0,
         "posts_updated": 0,
         "hot_snapshots": 0,
         "topics": 0,
+        "comment_structures_rechecked": 0,
+        "comment_structure_pages": 0,
         "comments_rechecked": 0,
         "comments_new": 0,
         "error": None,
@@ -584,9 +679,28 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         logger.error(f"热榜爬取失败: {e}")
         await db.rollback()
 
-    # 第四步: 在固定请求预算内轮转回访历史帖子。
+    # 第四步: 先用小部分评论请求预算自动续扫历史关系。
+    structure_pages = 0
     try:
-        checked, comments_new = await recheck_historical_comments(db)
+        structure_checked, structure_pages = await backfill_comment_structures(
+            db,
+            request_budget=structure_request_budget,
+        )
+        result["comment_structures_rechecked"] = structure_checked
+        result["comment_structure_pages"] = structure_pages
+    except Exception as e:
+        logger.error(f"历史评论关系补齐失败: {e}")
+        await db.rollback()
+        # 异常前可能已发完预留请求，按上限扣减以维持全局预算。
+        structure_pages = structure_request_budget
+
+    # 第五步: 将剩余预算用于常规历史评论回访。
+    try:
+        remaining_budget = max(comment_request_budget - structure_pages, 0)
+        checked, comments_new = await recheck_historical_comments(
+            db,
+            request_budget=remaining_budget,
+        )
         result["comments_rechecked"] = checked
         result["comments_new"] = comments_new
     except Exception as e:
