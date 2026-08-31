@@ -1,5 +1,5 @@
 /**
- * 学院态势总览 — 低值守运行状态、待办和重点事件。
+ * 全校态势总览 — 低值守运行状态、待办、重点事件和上游热榜。
  * Author: Rahab
  */
 
@@ -10,7 +10,7 @@ import LineChart from "../components/LineChart";
 import dayjs from "dayjs";
 import { Link } from "react-router-dom";
 
-import { fetchDashboardSummary, fetchEventAlerts, fetchEvents, fetchSystemHealth } from "../api/client";
+import { fetchDashboardSummary, fetchEventAlerts, fetchEvents, fetchHotRanking, fetchSystemHealth } from "../api/client";
 
 const { Paragraph, Text, Title } = Typography;
 const riskLabel: Record<string, string> = {
@@ -36,7 +36,7 @@ export default function DashboardPage() {
     queryKey: ["event-alerts", "dashboard-attention"],
     queryFn: () => fetchEventAlerts({
       attention_only: true,
-      college_only: true,
+      college_only: false,
       page: 1,
       page_size: 5,
     }),
@@ -46,7 +46,7 @@ export default function DashboardPage() {
     queryKey: ["event-alerts", "dashboard-critical"],
     queryFn: () => fetchEventAlerts({
       attention_only: true,
-      college_only: true,
+      college_only: false,
       severity: "critical",
       page: 1,
       page_size: 1,
@@ -54,8 +54,13 @@ export default function DashboardPage() {
     refetchInterval: 60_000,
   });
   const events = useQuery({
-    queryKey: ["events", "dashboard-college"],
-    queryFn: () => fetchEvents({ college_only: true, page: 1, page_size: 6 }),
+    queryKey: ["events", "dashboard-school-attention"],
+    queryFn: () => fetchEvents({ attention_only: true, college_only: false, page: 1, page_size: 6 }),
+    refetchInterval: 60_000,
+  });
+  const hotRanking = useQuery({
+    queryKey: ["dashboard", "hot-ranking"],
+    queryFn: fetchHotRanking,
     refetchInterval: 60_000,
   });
 
@@ -111,7 +116,7 @@ export default function DashboardPage() {
     <section className="workspace-page" aria-labelledby="situation-title">
       <header className="page-heading">
         <div>
-          <Text className="page-eyebrow">COLLEGE SITUATION · 学院态势</Text>
+          <Text className="page-eyebrow">CAMPUS SITUATION · 全校态势</Text>
           <Title id="situation-title" level={2}>态势总览</Title>
           <Paragraph>系统持续完成采集、事件归并和风险分级，你只需查看少量异常。</Paragraph>
         </div>
@@ -166,7 +171,7 @@ export default function DashboardPage() {
       <div className="situation-stats" aria-label="本周概况">
         <Statistic title="需要人工查看" value={attentionCount} prefix={<RadarChartOutlined />} />
         <Statistic title="信科院相关帖子" value={data.xinke_period} suffix={` / ${data.period_posts}`} />
-        <Statistic title="信科院重点事件" value={events.data?.total || 0} prefix={<FireOutlined />} />
+        <Statistic title="全校重点事件" value={events.data?.total || 0} prefix={<FireOutlined />} />
         <Statistic title="最近采集" value={data.last_crawl_time ? dayjs(data.last_crawl_time).format("HH:mm") : "等待"} />
       </div>
 
@@ -195,32 +200,62 @@ export default function DashboardPage() {
         </Card>
       </div>
 
-      <Card title="信科院重点事件" extra={<Link to="/events">进入事件中心</Link>}>
-        {events.isLoading ? <Skeleton active paragraph={{ rows: 6 }} />
-          : events.isError ? <Alert type="warning" showIcon message="重点事件暂不可用" />
-            : events.data?.items.length ? (
-              <div className="college-event-list">
-                {events.data.items.map((event) => (
-                  <Link to={`/events/${event.id}`} className="college-event-row" key={event.id}>
-                    <div>
-                      <Space wrap size={6}>
-                        <Tag color={event.risk_level === "critical" ? "red" : event.risk_level === "high" ? "volcano" : "blue"}>
-                          {riskLabel[event.risk_level]}
-                        </Tag>
-                        {event.burst_score >= 2 && <Tag color="orange">正在升温</Tag>}
-                      </Space>
-                      <Title level={5}>{event.title}</Title>
-                      <Text type="secondary" ellipsis>{event.summary || "系统正在形成事件摘要"}</Text>
-                    </div>
-                    <div className="college-event-row__metrics">
-                      <Text>热度 {event.heat_score.toFixed(1)}</Text>
-                      <Text type="secondary">{dayjs(event.last_activity_at).format("MM-DD HH:mm")}</Text>
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            ) : <Empty description="尚未形成学院重点事件" />}
-      </Card>
+      <div className="situation-grid">
+        <Card title="全校重点事件" extra={<Link to="/events">进入事件中心</Link>}>
+          {events.isLoading ? <Skeleton active paragraph={{ rows: 6 }} />
+            : events.isError ? <Alert type="warning" showIcon message="重点事件暂不可用" />
+              : events.data?.items.length ? (
+                <div className="college-event-list">
+                  {events.data.items.map((event) => (
+                    <Link to={`/events/${event.id}`} className="college-event-row" key={event.id}>
+                      <div>
+                        <Space wrap size={6}>
+                          <Tag color={event.risk_level === "critical" ? "red" : event.risk_level === "high" ? "volcano" : "blue"}>
+                            {riskLabel[event.risk_level]}
+                          </Tag>
+                          {event.college_relevance >= 0.5 && <Tag color="cyan">信科院</Tag>}
+                          {event.burst_score >= 2 && <Tag color="orange">正在升温</Tag>}
+                        </Space>
+                        <Title level={5}>{event.title}</Title>
+                        <Text type="secondary" ellipsis>{event.summary || "系统正在形成事件摘要"}</Text>
+                      </div>
+                      <div className="college-event-row__metrics">
+                        <Text>热度 {event.heat_score.toFixed(1)}</Text>
+                        <Text type="secondary">{dayjs(event.last_activity_at).format("MM-DD HH:mm")}</Text>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              ) : <Empty description="尚未形成全校重点事件" />}
+        </Card>
+
+        <Card title="校圈实时热榜" extra={hotRanking.data?.snapshot_time
+          ? <Text type="secondary">{dayjs(hotRanking.data.snapshot_time).format("HH:mm 更新")}</Text>
+          : null}>
+          {hotRanking.isLoading ? <Skeleton active paragraph={{ rows: 6 }} />
+            : hotRanking.isError ? <Alert type="warning" showIcon message="热榜暂不可用" />
+              : hotRanking.data?.items.length ? (
+                <div className="attention-compact-list">
+                  {hotRanking.data.items.map((item) => {
+                    const content = (
+                      <>
+                        <Tag color={item.rank <= 3 ? "volcano" : "default"}>#{item.rank}</Tag>
+                        <span>{item.title}</span>
+                        <Space size={4} wrap>
+                          {item.is_xinke_relevant && <Tag color="cyan">信科院</Tag>}
+                          {item.risk_level !== "none" && <Tag color="gold">{riskLabel[item.risk_level]}</Tag>}
+                          <Text type="secondary">热度 {Math.round(item.hot_score || 0)}</Text>
+                        </Space>
+                      </>
+                    );
+                    return item.post_id
+                      ? <Link to={`/posts/${item.post_id}`} className="attention-compact-item" key={`${item.rank}-${item.post_id}`}>{content}</Link>
+                      : <div className="attention-compact-item" key={`${item.rank}-${item.title}`}>{content}</div>;
+                  })}
+                </div>
+              ) : <Empty description="尚未获取到实时热榜" />}
+        </Card>
+      </div>
     </section>
   );
 }

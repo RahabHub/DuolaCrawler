@@ -167,6 +167,25 @@ export function fetchSystemHealth() {
   return request<SystemHealth>("/api/v1/dashboard/system-health");
 }
 
+export interface HotRankingItem {
+  rank: number;
+  post_id: number | null;
+  title: string;
+  hot_score: number | null;
+  commentsum: number | null;
+  risk_level: string;
+  is_xinke_relevant: boolean;
+}
+
+export interface HotRankingData {
+  snapshot_time: string | null;
+  items: HotRankingItem[];
+}
+
+export function fetchHotRanking() {
+  return request<HotRankingData>("/api/v1/dashboard/hot-ranking");
+}
+
 // ============ 舆情事件 ============
 
 export interface EventItem {

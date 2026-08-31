@@ -54,7 +54,7 @@ test("alert desk defaults to the event-level attention queue", async () => {
   assert.match(source, /系统自动监测/);
 });
 
-test("dashboard foregrounds unattended operations and college events", async () => {
+test("dashboard foregrounds school-wide events and the upstream ranking", async () => {
   const source = await readFile(
     new URL("../src/pages/DashboardPage.tsx", import.meta.url),
     "utf8",
@@ -62,8 +62,11 @@ test("dashboard foregrounds unattended operations and college events", async () 
 
   assert.match(source, /fetchEventAlerts/);
   assert.match(source, /fetchEvents/);
+  assert.match(source, /fetchHotRanking/);
   assert.match(source, /无需持续值守/);
-  assert.match(source, /信科院重点事件/);
+  assert.match(source, /全校重点事件/);
+  assert.match(source, /校圈实时热榜/);
+  assert.match(source, /college_only:\s*false/);
 });
 
 test("dashboard requests an exact critical-alert total", async () => {

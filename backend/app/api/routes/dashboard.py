@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
-from app.models.post import Post
+from app.models.post import HotRankingSnapshot, Post
 from app.models.alert import Alert
 from app.models.system import CrawlLog, HourlyTrend
 from app.services.system_health import get_system_health
@@ -186,6 +186,48 @@ async def hot_posts(
             }
             for p in posts
         ],
+    }
+
+
+@router.get("/hot-ranking")
+async def hot_ranking(db: AsyncSession = Depends(get_db)):
+    """返回上游最近一次实时热榜，而不是按本地热度重新排序。"""
+    snapshot_time = await db.scalar(
+        select(func.max(HotRankingSnapshot.snapshot_time)).where(
+            HotRankingSnapshot.ranking_type == "realtime"
+        )
+    )
+    if snapshot_time is None:
+        return {"code": 0, "data": {"snapshot_time": None, "items": []}}
+
+    result = await db.execute(
+        select(HotRankingSnapshot, Post)
+        .outerjoin(Post, Post.id == HotRankingSnapshot.post_id)
+        .where(
+            HotRankingSnapshot.ranking_type == "realtime",
+            HotRankingSnapshot.snapshot_time == snapshot_time,
+        )
+        .order_by(HotRankingSnapshot.rank_position.asc())
+    )
+    items = []
+    for snapshot, post in result.all():
+        items.append({
+            "rank": snapshot.rank_position,
+            "post_id": post.id if post else None,
+            "title": (
+                post.name if post and post.name else snapshot.post_title or "未命名帖子"
+            ),
+            "hot_score": snapshot.hot_score,
+            "commentsum": post.commentsum if post else None,
+            "risk_level": post.risk_level if post else "none",
+            "is_xinke_relevant": bool(post and post.is_xinke_relevant),
+        })
+    return {
+        "code": 0,
+        "data": {
+            "snapshot_time": snapshot_time.isoformat(),
+            "items": items,
+        },
     }
 
 
