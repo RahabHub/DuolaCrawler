@@ -143,8 +143,10 @@ function AgentChatPage() {
         : e.message?.includes("401")
           ? "认证已过期，请重新登录"
           : "分析出错，请稍后重试";
-      setMessages((prev) => [...prev, { role: "assistant", content: `抱歉，${errMsg}。` }]);
-      setError(errMsg);
+      setMessages((prev) => [...prev, {
+        role: "assistant",
+        content: `抱歉，${errMsg}。你可以直接重试，当前对话记录不会丢失。`,
+      }]);
     } finally {
       setLoading(false);
     }
@@ -244,7 +246,7 @@ function AgentChatPage() {
               </div>
             </div>
           ))}
-          {loading && <div style={{ textAlign: "center", padding: 16 }}><Spin tip="调用工具中..." /></div>}
+          {loading && <div style={{ textAlign: "center", padding: 16 }}><Spin tip="正在检索帖子、评论与事件证据..." /></div>}
           <div ref={messagesEnd} />
         </div>
 

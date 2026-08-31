@@ -6,7 +6,7 @@ Author: Rahab
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.users import get_current_user, require_admin
@@ -51,6 +51,7 @@ async def list_events(
     status: Optional[str] = Query("active"),
     risk_level: Optional[str] = Query(None),
     college_only: bool = Query(False),
+    attention_only: bool = Query(False),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -63,6 +64,20 @@ async def list_events(
         filters.append(PublicOpinionEvent.risk_level == risk_level)
     if college_only:
         filters.append(PublicOpinionEvent.college_relevance >= 0.5)
+    if attention_only:
+        filters.append(or_(
+            PublicOpinionEvent.risk_level != "none",
+            PublicOpinionEvent.controversy_score >= 0.55,
+            PublicOpinionEvent.burst_score >= 2,
+        ))
+
+    risk_rank = case(
+        (PublicOpinionEvent.risk_level == "critical", 4),
+        (PublicOpinionEvent.risk_level == "high", 3),
+        (PublicOpinionEvent.risk_level == "medium", 2),
+        (PublicOpinionEvent.risk_level == "low", 1),
+        else_=0,
+    )
 
     total = await db.scalar(
         select(func.count(PublicOpinionEvent.id)).where(*filters)
@@ -71,8 +86,10 @@ async def list_events(
         select(PublicOpinionEvent)
         .where(*filters)
         .order_by(
-            desc(PublicOpinionEvent.risk_level),
+            desc(risk_rank),
+            desc(PublicOpinionEvent.controversy_score),
             desc(PublicOpinionEvent.burst_score),
+            desc(PublicOpinionEvent.heat_score),
             desc(PublicOpinionEvent.last_activity_at),
         )
         .limit(page_size)

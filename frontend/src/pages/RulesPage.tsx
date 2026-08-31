@@ -3,7 +3,7 @@
  * Author: Rahab
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Card, Button, Input, Typography, Space, Tag, List, Switch,
@@ -15,6 +15,7 @@ import {
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { fetchMyRules, createRule, updateRule, deleteRule, fetchRuleMatches } from "../api/client";
+import type { MonitorRule } from "../api/client";
 
 const { Text, Title, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -28,7 +29,7 @@ function RulesPage() {
   const screens = useBreakpoint();
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingRule, setEditingRule] = useState<any>(null);
+  const [editingRule, setEditingRule] = useState<MonitorRule | null>(null);
   const [historyRuleId, setHistoryRuleId] = useState<number | null>(null);
   const [updatingRuleId, setUpdatingRuleId] = useState<number | null>(null);
 
@@ -49,7 +50,7 @@ function RulesPage() {
     setModalOpen(true);
   };
 
-  const openEdit = (rule: any) => {
+  const openEdit = (rule: MonitorRule) => {
     setEditingRule(rule);
     setModalOpen(true);
   };
@@ -64,7 +65,8 @@ function RulesPage() {
         message.success("规则已创建");
       }
       setModalOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ["my-rules"] });
+      setEditingRule(null);
+      await queryClient.refetchQueries({ queryKey: ["my-rules"], type: "active" });
     } catch (error) {
       message.error(error instanceof Error ? error.message : "规则保存失败");
       throw error;
@@ -167,7 +169,7 @@ function RulesPage() {
       <RuleFormModal
         open={modalOpen}
         editingRule={editingRule}
-        onCancel={() => setModalOpen(false)}
+        onCancel={() => { setModalOpen(false); setEditingRule(null); }}
         onSave={handleSave}
       />
 
@@ -217,10 +219,30 @@ function RulesPage() {
 
 /** 规则编辑表单弹窗 */
 function RuleFormModal({ open, editingRule, onCancel, onSave }: {
-  open: boolean; editingRule: any; onCancel: () => void; onSave: (v: any) => void;
+  open: boolean;
+  editingRule: MonitorRule | null;
+  onCancel: () => void;
+  onSave: (v: Record<string, string>) => Promise<void>;
 }) {
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    form.setFieldsValue(editingRule ? {
+      name: editingRule.name,
+      description: editingRule.description || "",
+      keywords: editingRule.keywords?.join(", ") || "",
+      semantic_rule: editingRule.semantic_rule || "",
+      severity: editingRule.severity || "medium",
+    } : {
+      name: "",
+      description: "",
+      keywords: "",
+      semantic_rule: "",
+      severity: "medium",
+    });
+  }, [editingRule, form, open]);
 
   const handleOk = async () => {
     try {
@@ -239,18 +261,12 @@ function RuleFormModal({ open, editingRule, onCancel, onSave }: {
       onOk={handleOk}
       onCancel={onCancel}
       confirmLoading={saving}
-      destroyOnClose
+      destroyOnHidden
     >
       <Form
         form={form}
         layout="vertical"
-        initialValues={editingRule ? {
-          name: editingRule.name,
-          description: editingRule.description || "",
-          keywords: editingRule.keywords?.join(", ") || "",
-          semantic_rule: editingRule.semantic_rule || "",
-          severity: editingRule.severity || "medium",
-        } : { severity: "medium" }}
+        preserve={false}
       >
         <Form.Item name="name" label="规则名称" rules={[{ required: true, message: "请输入规则名称" }]}>
           <Input placeholder="例如: 信科院投诉监控" />
@@ -264,6 +280,9 @@ function RuleFormModal({ open, editingRule, onCancel, onSave }: {
         <Form.Item name="semantic_rule" label="AI 语义规则">
           <TextArea rows={2} placeholder="用自然语言描述检测意图，例如: 请重点留意辱骂信科院辅导员的帖子" />
         </Form.Item>
+        <Paragraph type="secondary" style={{ marginTop: -12 }}>
+          填写 AI 语义规则后，关键词只负责筛选候选帖子；只有内容确实符合上述目的时才会告警。
+        </Paragraph>
         <Form.Item name="severity" label="严重程度">
           <Select
             options={[

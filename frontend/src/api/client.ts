@@ -539,7 +539,7 @@ export function createRule(params: Record<string, string>) {
 export function updateRule(ruleId: number, params: Record<string, string | boolean>) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    if (v !== undefined && v !== null) qs.set(k, String(v));
   }
   return request(`/api/v1/rules/${ruleId}?${qs}`, { method: "PUT" });
 }

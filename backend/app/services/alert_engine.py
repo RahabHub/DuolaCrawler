@@ -4,6 +4,8 @@
 Author: Rahab
 """
 
+import asyncio
+import json
 import logging
 import re
 from datetime import datetime, timedelta
@@ -264,8 +266,53 @@ async def send_alert_emails(
 # 用户自定义规则
 # ============================================================
 
+async def _judge_semantic_rule(rule, post: Post, matched_keywords: list[str]) -> dict:
+    """确认候选帖子是否真正符合用户用自然语言描述的监测目的。"""
+    from app.services.llm import chat_json
+
+    system_prompt = """你是校园舆情监测规则判定器。请严格判断帖子是否符合用户描述的监测目的。
+关键词只用于召回候选，命中关键词不代表符合目的。不得把普通通知、无关闲聊或仅出现同名词语判为匹配。
+只返回 JSON 对象: {"matches": true/false, "confidence": 0到1, "reason": "不超过30字的依据"}。"""
+    payload = {
+        "rule_name": rule.name,
+        "rule_description": rule.description or "",
+        "semantic_intent": rule.semantic_rule,
+        "matched_keywords": matched_keywords,
+        "post": {
+            "content": (post.name or "")[:1200],
+            "risk_level": post.risk_level,
+            "risk_categories": post.risk_categories or [],
+            "risk_summary": post.risk_summary or "",
+            "hot": post.hot or 0,
+            "comments": post.commentsum or 0,
+            "shares": post.sharenum or 0,
+        },
+    }
+    try:
+        result = await asyncio.to_thread(
+            chat_json,
+            system_prompt=system_prompt,
+            user_message=json.dumps(payload, ensure_ascii=False),
+            model=settings.LLM_MODEL_SIMPLE,
+            temperature=0.0,
+        )
+        if not isinstance(result, dict):
+            raise ValueError("语义规则返回格式错误")
+        return {
+            "matches": bool(result.get("matches")),
+            "confidence": max(0.0, min(1.0, float(result.get("confidence", 0)))),
+            "reason": str(result.get("reason") or "未提供依据")[:100],
+        }
+    except Exception as exc:
+        logger.warning("用户规则 %s 语义确认失败: %s", rule.id, exc)
+        return {
+            "matches": False,
+            "confidence": 0.0,
+            "reason": "语义确认暂时不可用，本次不触发",
+        }
+
 async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
-    """评估用户自定义规则: 关键词 + AI 风险分类双重检测。"""
+    """评估用户规则：关键词召回候选，语义描述负责最终确认。"""
     from app.models.monitor import UserMonitorRule
 
     r = await db.execute(
@@ -280,25 +327,27 @@ async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
 
     for rule in user_rules:
         match_keywords = []
-        ai_match = False
 
         if rule.keywords:
             for kw in rule.keywords:
                 if kw.lower() in content.lower():
                     match_keywords.append(kw)
 
-        if rule.semantic_rule and post.risk_categories:
-            risk_cats = [c.lower() for c in post.risk_categories if c != "normal"]
-            summary_words = (post.risk_summary or "").lower().split()
-            for cat in risk_cats:
-                if cat in rule.semantic_rule.lower() or any(
-                    kw in rule.semantic_rule.lower() for kw in summary_words
-                ):
-                    ai_match = True
-                    break
-
-        if not match_keywords and not ai_match:
+        if rule.keywords and not match_keywords:
             continue
+
+        if rule.semantic_rule:
+            semantic = await _judge_semantic_rule(rule, post, match_keywords)
+            if not semantic["matches"] or semantic["confidence"] < 0.6:
+                continue
+        else:
+            if not match_keywords:
+                continue
+            semantic = {
+                "matches": True,
+                "confidence": 1.0,
+                "reason": "关键词规则命中",
+            }
 
         alert = await ensure_user_rule_alert(
             db,
@@ -306,7 +355,9 @@ async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
             post,
             {
                 "matched_keywords": match_keywords,
-                "ai_match": ai_match,
+                "ai_match": bool(rule.semantic_rule),
+                "confidence": semantic["confidence"],
+                "reason": semantic["reason"],
             },
         )
         if alert is not None:
@@ -339,7 +390,7 @@ async def ensure_user_rule_alert(
     if matched_keywords:
         reason_parts.append(f"命中关键词: {', '.join(matched_keywords)}")
     if ai_match:
-        reason_parts.append(f"AI风险匹配: {post.risk_summary}")
+        reason_parts.append(f"AI语义确认: {judgment.get('reason')}")
 
     alert = Alert(
         rule_id=None,
@@ -360,6 +411,9 @@ async def ensure_user_rule_alert(
             post_id=post.id,
             matched_keywords=matched_keywords or None,
             ai_judgment={
+                "matches": True,
+                "confidence": judgment.get("confidence"),
+                "reason": judgment.get("reason"),
                 "risk_level": post.risk_level,
                 "summary": post.risk_summary,
             } if ai_match else None,

@@ -5,7 +5,7 @@ Author: Rahab
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.event import (
@@ -16,10 +16,22 @@ from app.models.event import (
 )
 from app.models.post import Post
 from app.models.event_alert import EventAlert
-from app.services.event_analysis import calculate_event_metrics, text_similarity
+from app.services.event_analysis import calculate_event_metrics, event_similarity
 from app.services.event_alerts import upsert_event_alert
 
 _RISK_LEVELS = ["none", "low", "medium", "high", "critical"]
+
+
+def _risk_level_from_score(score: float) -> str:
+    if score >= 0.9:
+        return "critical"
+    if score >= 0.7:
+        return "high"
+    if score >= 0.45:
+        return "medium"
+    if score >= 0.2:
+        return "low"
+    return "none"
 
 
 def _event_title(content: str) -> str:
@@ -55,7 +67,7 @@ async def merge_duplicate_events(
         for source in events[target_index + 1:]:
             if source.id in removed_ids or source.id in alerted_ids:
                 continue
-            similarity = text_similarity(target.title, source.title)
+            similarity = event_similarity(target.title, source.title)
             if similarity < similarity_threshold:
                 continue
 
@@ -146,18 +158,39 @@ async def refresh_events(
     touched_ids: set[int] = set()
     created = 0
 
+    latest_analysis_result = await db.execute(
+        select(EventMember.event_id, func.max(Post.ai_analyzed_at))
+        .join(Post, Post.id == EventMember.post_id)
+        .where(Post.ai_analyzed_at.is_not(None))
+        .group_by(EventMember.event_id)
+    )
+    latest_analysis = dict(latest_analysis_result.all())
+    latest_snapshot_result = await db.execute(
+        select(
+            EventMetricSnapshot.event_id,
+            func.max(EventMetricSnapshot.snapshot_at),
+        ).group_by(EventMetricSnapshot.event_id)
+    )
+    latest_snapshots = dict(latest_snapshot_result.all())
+    for event in active_events:
+        analyzed_at = latest_analysis.get(event.id)
+        snapshot_at = latest_snapshots.get(event.id)
+        if analyzed_at and (snapshot_at is None or analyzed_at > snapshot_at):
+            touched_ids.add(event.id)
+
     for post in candidates:
         best_event = None
         best_score = 0.0
         for event in active_events:
-            score = text_similarity(post.name or "", event.title)
+            score = event_similarity(post.name or "", event.title)
             if post.topic_name and post.topic_name in event.title:
                 score = min(1.0, score + 0.12)
             if score > best_score:
                 best_event = event
                 best_score = score
 
-        if best_event is None or best_score < similarity_threshold:
+        is_new_event = best_event is None or best_score < similarity_threshold
+        if is_new_event:
             best_event = PublicOpinionEvent(
                 title=_event_title(post.name),
                 summary=(post.risk_summary or post.name or "")[:300],
@@ -203,7 +236,7 @@ async def refresh_events(
             similarity=best_score,
             reason=(
                 "首条证据，建立事件"
-                if best_score == 1.0 and created
+                if is_new_event
                 else f"文本与事件主题相似度 {best_score:.2f}"
             ),
         ))
@@ -224,6 +257,7 @@ async def refresh_events(
         event.controversy_score = metrics["controversy_score"]
         event.college_relevance = metrics["college_relevance"]
         event.participant_count = metrics["participant_count"]
+        event.risk_level = _risk_level_from_score(metrics["risk_score"])
         db.add(EventMetricSnapshot(
             event_id=event_id,
             snapshot_at=current,

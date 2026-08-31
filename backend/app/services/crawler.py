@@ -77,6 +77,44 @@ def _check_xinke_relevance(text: str) -> tuple[bool, list[str]]:
     return False, []
 
 
+def _engagement_attention_bucket(
+    comments: int | float,
+    shares: int | float,
+    hot: int | float,
+) -> int:
+    """把互动量映射为稳定档位，避免每次轻微波动都重复调用 AI。"""
+    comments = max(0, int(comments or 0))
+    shares = max(0, int(shares or 0))
+    hot = max(0.0, float(hot or 0))
+    if comments >= 15 or shares >= 10 or hot >= 3000:
+        return 2
+    if comments >= 6 or shares >= 4 or hot >= 1200:
+        return 1
+    return 0
+
+
+def should_reanalyze_for_engagement(
+    *,
+    old_comments: int | float,
+    new_comments: int | float,
+    old_shares: int | float,
+    new_shares: int | float,
+    old_hot: int | float,
+    new_hot: int | float,
+) -> bool:
+    """判断旧帖是否跨越新的关注档位，或评论增长进入新十位区间。"""
+    old_bucket = _engagement_attention_bucket(
+        old_comments, old_shares, old_hot
+    )
+    new_bucket = _engagement_attention_bucket(
+        new_comments, new_shares, new_hot
+    )
+    comments_crossed_decade = (
+        int(new_comments or 0) // 10 > int(old_comments or 0) // 10
+    )
+    return new_bucket > old_bucket or comments_crossed_decade
+
+
 async def _log_crawl(
     db: AsyncSession,
     crawl_type: str,
@@ -147,30 +185,46 @@ async def crawl_posts(
             post_id = raw["id"]
 
             # 检查是否已存在
-            stmt = select(Post.id).where(Post.id == post_id)
+            stmt = select(
+                Post.id,
+                Post.commentsum,
+                Post.sharenum,
+                Post.hot,
+            ).where(Post.id == post_id)
             result = await db.execute(stmt)
-            existing = result.scalar_one_or_none()
-            existing_flags.append(existing is not None)
+            existing_post = result.first()
+            existing_flags.append(existing_post is not None)
 
-            if existing:
+            if existing_post:
                 # 更新计数和热度
-                old_commentsum = (
-                    (await db.execute(select(Post.commentsum).where(Post.id == post_id)))
-                    .scalar_one_or_none()
-                ) or 0
+                old_commentsum = existing_post.commentsum or 0
+                old_sharenum = existing_post.sharenum or 0
+                old_hot = existing_post.hot or 0
                 new_commentsum = raw.get("commentsum", 0)
+                new_sharenum = raw.get("sharenum", 0)
+                new_hot = raw.get("hot", 0)
+                values = {
+                    "commentsum": new_commentsum,
+                    "remote_comment_count": new_commentsum,
+                    "zansum": raw.get("zansum", 0),
+                    "sharenum": new_sharenum,
+                    "hot": new_hot,
+                    "last_updated_at": datetime.now(),
+                }
+                if should_reanalyze_for_engagement(
+                    old_comments=old_commentsum,
+                    new_comments=new_commentsum,
+                    old_shares=old_sharenum,
+                    new_shares=new_sharenum,
+                    old_hot=old_hot,
+                    new_hot=new_hot,
+                ):
+                    values["ai_analyzed_at"] = None
 
                 await db.execute(
                     update(Post)
                     .where(Post.id == post_id)
-                    .values(
-                        commentsum=new_commentsum,
-                        remote_comment_count=new_commentsum,
-                        zansum=raw.get("zansum", 0),
-                        sharenum=raw.get("sharenum", 0),
-                        hot=raw.get("hot", 0),
-                        last_updated_at=datetime.now(),
-                    )
+                    .values(**values)
                 )
 
                 # 如果评论数增长，增量抓取新评论

@@ -31,6 +31,28 @@ def _raw_post(post_id: int) -> dict:
     }
 
 
+def test_attention_bucket_growth_requests_ai_reanalysis():
+    assert crawler.should_reanalyze_for_engagement(
+        old_comments=4,
+        new_comments=18,
+        old_shares=1,
+        new_shares=10,
+        old_hot=700,
+        new_hot=4047,
+    ) is True
+
+
+def test_minor_metric_change_does_not_request_ai_reanalysis():
+    assert crawler.should_reanalyze_for_engagement(
+        old_comments=2,
+        new_comments=3,
+        old_shares=0,
+        new_shares=0,
+        old_hot=300,
+        new_hot=340,
+    ) is False
+
+
 async def test_crawl_posts_advances_lastindex_for_each_page(
     db_session,
     monkeypatch,

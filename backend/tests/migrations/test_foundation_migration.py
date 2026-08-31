@@ -3,6 +3,7 @@
 Author: Rahab
 """
 
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from alembic import command
@@ -285,3 +286,58 @@ def test_comment_thread_migration_adds_relationship_and_backfill_fields(
         "reply_to_user_id",
         "reply_to_username",
     }.issubset(comment_columns)
+
+
+def test_attention_reanalysis_migration_only_resets_recent_active_posts(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "attention-reanalysis.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    now = datetime.now()
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE posts (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                createtime DATETIME NOT NULL,
+                commentsum INTEGER,
+                sharenum INTEGER,
+                hot FLOAT,
+                is_deleted BOOLEAN,
+                ai_analyzed_at DATETIME
+            )
+        """))
+        connection.execute(text("""
+            INSERT INTO posts (
+                id, user_id, name, createtime, commentsum, sharenum,
+                hot, is_deleted, ai_analyzed_at
+            ) VALUES
+                (1, 1, '高互动争议', :recent, 18, 18, 4047, 0, :analyzed),
+                (2, 2, '普通帖子', :recent, 1, 0, 100, 0, :analyzed),
+                (3, 3, '过期热帖', :old, 30, 20, 5000, 0, :analyzed)
+        """), {
+            "recent": now - timedelta(days=2),
+            "old": now - timedelta(days=40),
+            "analyzed": now - timedelta(days=1),
+        })
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT id, ai_analyzed_at FROM posts ORDER BY id"
+        )).mappings().all()
+    assert rows[0]["ai_analyzed_at"] is None
+    assert rows[1]["ai_analyzed_at"] is not None
+    assert rows[2]["ai_analyzed_at"] is not None

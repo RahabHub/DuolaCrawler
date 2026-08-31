@@ -37,6 +37,17 @@ _ORGANIZATION_ALIASES = {
     "学校后勤": ("后勤", "后勤处", "后勤服务集团"),
     "学生工作部门": ("学工", "学工部", "学生处"),
 }
+_TOPIC_ANCHORS = {
+    "gender_conflict": (
+        "男女", "女生", "男生", "女性", "男性", "性别", "女权", "男权",
+        "大姑娘", "小绵羊", "厌女", "厌男",
+    ),
+    "military_training": ("军训", "拉歌", "教官", "训练"),
+    "campus_governance": ("教学", "宿舍", "后勤", "管理", "安排", "投诉"),
+}
+_CONFLICT_TERMS = (
+    "对立", "争议", "矛盾", "歧视", "不如", "为什么", "不像样", "冲突",
+)
 
 
 def _normalize_text(value: str) -> str:
@@ -69,6 +80,32 @@ def text_similarity(left: str, right: str) -> float:
     return len(left_features & right_features) / len(
         left_features | right_features
     )
+
+
+def topic_signals(value: str) -> set[str]:
+    """提取少量稳定议题锚点，补足同一事件不同措辞的文本差异。"""
+    text = value or ""
+    signals = {
+        topic
+        for topic, terms in _TOPIC_ANCHORS.items()
+        if any(term in text for term in terms)
+    }
+    if "gender_conflict" in signals and not any(
+        term in text for term in _CONFLICT_TERMS
+    ):
+        signals.discard("gender_conflict")
+    return signals
+
+
+def event_similarity(left: str, right: str) -> float:
+    """组合文本相似度与议题锚点，识别跨帖延续的校园争议。"""
+    base = text_similarity(left, right)
+    shared = topic_signals(left) & topic_signals(right)
+    if not shared:
+        return base
+    if "gender_conflict" in shared:
+        return max(base, 0.48)
+    return min(1.0, base + 0.18 * len(shared))
 
 
 def _interaction_volume(post: Any) -> float:
@@ -130,10 +167,32 @@ def calculate_event_metrics(
         if positive + negative else 0.0
     )
 
+    interaction_pressure = max(
+        min(1.0, float(getattr(post, "commentsum", 0) or 0) / 20) * 0.45
+        + min(1.0, float(getattr(post, "sharenum", 0) or 0) / 12) * 0.35
+        + min(
+            1.0,
+            math.log1p(max(float(getattr(post, "hot", 0) or 0), 0))
+            / math.log1p(5000),
+        ) * 0.20
+        for post in posts
+    )
+    has_social_conflict = any(
+        "gender_conflict" in topic_signals(getattr(post, "name", "") or "")
+        for post in posts
+    )
+    controversy_floor = interaction_pressure * (
+        0.78 if has_social_conflict else 0.48
+    )
+
     risk_score = max(
         _RISK_SCORES.get(getattr(post, "risk_level", "none"), 0.0)
         for post in posts
     )
+    if has_social_conflict and interaction_pressure >= 0.75:
+        risk_score = max(risk_score, 0.75)
+    elif has_social_conflict and interaction_pressure >= 0.45:
+        risk_score = max(risk_score, 0.5)
     college_count = sum(
         bool(getattr(post, "is_xinke_relevant", False)) for post in posts
     )
@@ -147,7 +206,13 @@ def calculate_event_metrics(
         "heat_score": round(math.log1p(sum(volumes)), 4),
         "burst_score": round(burst_score, 4),
         "controversy_score": round(
-            min(1.0, normalized_entropy * 0.65 + polarization * 0.35),
+            min(
+                1.0,
+                max(
+                    normalized_entropy * 0.65 + polarization * 0.35,
+                    controversy_floor,
+                ),
+            ),
             4,
         ),
         "college_relevance": college_count / total,

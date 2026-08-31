@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from app.services.event_analysis import (
     analyze_event_structure,
     calculate_event_metrics,
+    event_similarity,
     text_similarity,
 )
 from app.models.event import EventMember, EventTimelineNode, PublicOpinionEvent
@@ -61,6 +62,33 @@ def test_text_similarity_recognizes_same_college_course_event():
     )
 
     assert score >= 0.35
+
+
+def test_event_similarity_links_gender_conflict_across_different_wording():
+    score = event_similarity(
+        "军训拉歌为什么要说女生像小绵羊",
+        "男女对立：大姑娘与男生的争议持续发酵",
+    )
+
+    assert score >= 0.45
+
+
+def test_single_high_engagement_gender_dispute_is_controversial():
+    metrics = calculate_event_metrics([
+        _post(
+            1,
+            name="军训拉歌引发男女争议，女生被说成小绵羊",
+            hot=4047,
+            commentsum=18,
+            zansum=35,
+            sharenum=18,
+            sentiment_label="negative",
+            risk_level="high",
+        ),
+    ], now=datetime(2026, 8, 16, 12))
+
+    assert metrics["controversy_score"] >= 0.65
+    assert metrics["risk_score"] >= 0.75
 
 
 def test_event_structure_extracts_entities_sources_and_propagation_path():
@@ -157,6 +185,47 @@ async def test_refresh_events_creates_one_event_alert_for_high_risk_post(
 
     alert_count = await db_session.scalar(select(func.count(EventAlert.id)))
     assert alert_count == 1
+
+
+async def test_refresh_events_updates_existing_event_after_post_reanalysis(
+    db_session,
+):
+    now = datetime(2026, 8, 20, 12)
+    event = PublicOpinionEvent(
+        title="军训拉歌引发性别争议",
+        risk_level="none",
+        first_seen_at=now - timedelta(days=1),
+        last_activity_at=now - timedelta(hours=1),
+    )
+    post = Post(
+        id=504,
+        user_id=4,
+        name="军训拉歌女生被称为小绵羊引发男女争议",
+        createtime=now - timedelta(days=1),
+        ai_analyzed_at=now - timedelta(minutes=5),
+        hot=4047,
+        commentsum=18,
+        sharenum=18,
+        sentiment_label="negative",
+        risk_level="high",
+    )
+    db_session.add_all([event, post])
+    await db_session.flush()
+    db_session.add(EventMember(
+        event_id=event.id,
+        post_id=post.id,
+        similarity=1,
+        reason="已有成员",
+    ))
+    await db_session.commit()
+
+    result = await refresh_events(db_session, now=now)
+
+    await db_session.refresh(event)
+    assert result == {"events_created": 0, "posts_assigned": 0}
+    assert event.risk_level == "high"
+    assert event.controversy_score >= 0.65
+    assert await db_session.scalar(select(func.count(EventAlert.id))) == 1
 
 
 async def test_duplicate_events_merge_automatically_with_audit_timeline(

@@ -6,6 +6,7 @@ Author: Rahab
 
 import json
 import logging
+import math
 from datetime import datetime
 from typing import Optional
 
@@ -39,7 +40,9 @@ urgent 的判断要谨慎: 只有明确涉及人身安全、自伤自杀、暴�
 
 输出格式: 纯 JSON 数组，不包含 Markdown 代码块或其他文字。"""
 
-RISK_SYSTEM_PROMPT = """你是校园安全监控助手。请对以下帖子进行风险分类，重点关注信息科学学院(信科院)相关内容。
+RISK_SYSTEM_PROMPT = """你是北京语言大学校园舆情分析助手。请从全校范围判断帖子需要被关注的程度；是否涉及信息科学学院仅作为归属标签，不能成为提高或降低关注度的主要依据。
+
+“舆情关注度”不等同于“现实安全危险”。即使只是观点争论或口水战，只要出现性别对立、群体身份冲突、明显共鸣、评论或转发异常增长，也应提高等级，不能因尚未发展成线下事件而判为无风险。
 
 对每个帖子判断是否包含以下风险类别(可多选):
 - safety: 人身安全威胁、打架斗殴、食品安全事故、意外伤害
@@ -49,6 +52,10 @@ RISK_SYSTEM_PROMPT = """你是校园安全监控助手。请对以下帖子进�
 - scam: 诈骗、虚假兼职、刷单、保证金骗局
 - rumor: 未经证实的传言、虚假信息传播
 - policy_violation: 违反校规、考试作弊、学术不端
+- gender_conflict: 男女、女性/男性群体之间的对立、刻板印象或歧视争议
+- collective_conflict: 学生群体、学院、年级、地域等身份群体之间的对立
+- campus_governance: 军训、教学、宿舍、后勤或管理安排引发的集中质疑
+- public_opinion: 本身未必危险，但互动异常、共鸣明显或正在扩散的校园话题
 - normal: 无以上风险
 
 对每个帖子输出:
@@ -60,13 +67,101 @@ RISK_SYSTEM_PROMPT = """你是校园安全监控助手。请对以下帖子进�
 
 紧急程度判断标准:
 - critical: 涉及人身安全、自伤、正在进行的违法犯罪、严重事故
-- high: 对学院的尖锐投诉/曝光、组织性抗议、大规模诈骗、严重违规
-- medium: 一般性抱怨、谣言传播、轻微违规
+- high: 全校范围的尖锐投诉/曝光、明显群体对立、快速扩散的话题、组织性抗议、大规模诈骗、严重违规
+- medium: 一般性抱怨、群体争议、谣言传播、轻微违规，或互动量明显高于普通帖子
 - low: 轻微负面情绪、个体牢骚
 - none: 无风险
 
 {fp_hint}
 输出格式: 纯 JSON 数组，不包含 Markdown 代码块或其他文字。"""
+
+
+_SEVERITY_ORDER = {
+    "none": 0,
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
+
+_GENDER_TERMS = (
+    "女生", "男生", "女性", "男性", "男女", "性别", "女权", "男权",
+    "大姑娘", "小绵羊", "娘炮", "媚男", "厌女", "厌男",
+)
+_COLLECTIVE_CONTEXT_TERMS = (
+    "军训", "拉歌", "教官", "训练", "学院", "年级", "集体", "群体",
+)
+
+
+def _metric(value) -> float:
+    """把可能为空的互动指标安全转换为非负数。"""
+    try:
+        return max(0.0, float(value or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def apply_public_opinion_floor(
+    post: Post,
+    risk: dict,
+    *,
+    sentiment: str = "unknown",
+) -> dict:
+    """用可解释的互动和议题信号补足模型容易遗漏的校园舆情。"""
+    normalized = dict(risk or {})
+    categories = {
+        str(item) for item in normalized.get("categories", []) if item
+    }
+    text = str(getattr(post, "name", "") or "")
+    has_gender_conflict = any(term in text for term in _GENDER_TERMS)
+    has_collective_context = any(
+        term in text for term in _COLLECTIVE_CONTEXT_TERMS
+    )
+
+    comments = _metric(getattr(post, "commentsum", 0))
+    shares = _metric(getattr(post, "sharenum", 0))
+    hot = _metric(getattr(post, "hot", 0))
+    discussion = min(1.0, comments / 20.0)
+    propagation = min(1.0, shares / 12.0)
+    heat = min(1.0, math.log1p(hot) / math.log1p(5000))
+    pressure = 0.45 * discussion + 0.35 * propagation + 0.20 * heat
+
+    floor = "none"
+    if pressure >= 0.78 or (
+        has_gender_conflict and comments >= 15 and shares >= 8
+    ):
+        floor = "high"
+    elif pressure >= 0.48 or (
+        has_gender_conflict and (comments >= 6 or shares >= 4)
+    ):
+        floor = "medium"
+    elif pressure >= 0.30:
+        floor = "low"
+
+    if has_gender_conflict:
+        categories.add("gender_conflict")
+    if has_gender_conflict and has_collective_context:
+        categories.add("collective_conflict")
+    if floor in {"medium", "high"}:
+        categories.add("public_opinion")
+
+    current = str(normalized.get("severity") or "none")
+    if _SEVERITY_ORDER.get(floor, 0) > _SEVERITY_ORDER.get(current, 0):
+        normalized["severity"] = floor
+        if not normalized.get("summary"):
+            if has_gender_conflict:
+                normalized["summary"] = "群体争议且讨论传播异常"
+            else:
+                normalized["summary"] = "互动明显高于普通帖子"
+    else:
+        normalized["severity"] = current
+
+    if categories - {"normal"}:
+        categories.discard("normal")
+    normalized["categories"] = sorted(categories) or ["normal"]
+    normalized["attention_score"] = round(pressure, 3)
+    normalized["sentiment"] = sentiment
+    return normalized
 
 
 # ============================================================
@@ -103,6 +198,15 @@ async def analyze_unprocessed_posts(
         {
             "post_id": p.id,
             "content": p.name[:800] if p.name else "",
+            "hot": p.hot or 0,
+            "comments_count": p.commentsum or 0,
+            "likes_count": p.zansum or 0,
+            "shares_count": p.sharenum or 0,
+            "recent_comments": [
+                comment.name[:160]
+                for comment in (p.comments or [])[-8:]
+                if comment.name
+            ],
         }
         for p in posts
     ]
@@ -133,7 +237,11 @@ async def analyze_unprocessed_posts(
     analyzed_count = 0
     for post in posts:
         sentiment = sentiment_results.get(post.id, {})
-        risk = risk_results.get(post.id, {})
+        risk = apply_public_opinion_floor(
+            post,
+            risk_results.get(post.id, {}),
+            sentiment=sentiment.get("sentiment", "unknown"),
+        )
 
         post.sentiment_label = sentiment.get("sentiment", "unknown")
         post.sentiment_score = sentiment.get("confidence")
@@ -202,21 +310,41 @@ async def analyze_single_post(db: AsyncSession, post_id: int) -> bool:
     if not post:
         return False
 
-    item = {"post_id": post.id, "content": post.name[:800] if post.name else ""}
+    item = {
+        "post_id": post.id,
+        "content": post.name[:800] if post.name else "",
+        "hot": post.hot or 0,
+        "comments_count": post.commentsum or 0,
+        "likes_count": post.zansum or 0,
+        "shares_count": post.sharenum or 0,
+        "recent_comments": [
+            comment.name[:160]
+            for comment in (post.comments or [])[-8:]
+            if comment.name
+        ],
+    }
 
     sentiment_result = await _analyze_batch(SENTIMENT_SYSTEM_PROMPT, [item], "单帖情感")
-    risk_result = await _analyze_batch(RISK_SYSTEM_PROMPT, [item], "单帖风险")
+    fp_hint = await _get_false_positive_hint(db)
+    risk_result = await _analyze_batch(
+        RISK_SYSTEM_PROMPT.format(fp_hint=fp_hint),
+        [item],
+        "单帖风险",
+    )
 
     if sentiment_result:
         s = sentiment_result[0]
         post.sentiment_label = s.get("sentiment", "unknown")
         post.sentiment_score = s.get("confidence")
 
-    if risk_result:
-        r = risk_result[0]
-        post.risk_level = r.get("severity", "none")
-        post.risk_categories = r.get("categories", ["normal"])
-        post.risk_summary = r.get("summary", "")
+    r = apply_public_opinion_floor(
+        post,
+        risk_result[0] if risk_result else {},
+        sentiment=post.sentiment_label or "unknown",
+    )
+    post.risk_level = r.get("severity", "none")
+    post.risk_categories = r.get("categories", ["normal"])
+    post.risk_summary = r.get("summary", "")
 
     post.ai_analyzed_at = datetime.now()
     await db.commit()

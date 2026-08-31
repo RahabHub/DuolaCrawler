@@ -69,3 +69,50 @@ async def test_deleting_owned_rule_removes_its_match_history(
     assert response.status_code == 200
     result = await db_session.execute(select(RuleMatchRecord))
     assert result.scalars().all() == []
+
+
+async def test_rule_update_persists_changes_and_allows_clearing_fields(
+    api_client,
+    db_session,
+):
+    token = "rule-edit-owner"
+    owner = User(token_hash=digest_token(token), role="analyst")
+    db_session.add(owner)
+    await db_session.flush()
+    rule = UserMonitorRule(
+        user_id=owner.id,
+        name="原规则",
+        description="旧描述",
+        keywords=["旧词"],
+        semantic_rule="旧目的",
+        severity="medium",
+    )
+    db_session.add(rule)
+    await db_session.commit()
+
+    response = await api_client.put(
+        f"/api/v1/rules/{rule.id}",
+        params={
+            "name": "新规则",
+            "description": "",
+            "keywords": "军训, 性别",
+            "semantic_rule": "",
+            "severity": "high",
+        },
+        headers={"X-Auth-Token": token},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "id": rule.id,
+        "name": "新规则",
+        "description": None,
+        "keywords": ["军训", "性别"],
+        "semantic_rule": None,
+        "severity": "high",
+        "is_enabled": True,
+    }
+    await db_session.refresh(rule)
+    assert rule.description is None
+    assert rule.semantic_rule is None
+    assert rule.keywords == ["军训", "性别"]

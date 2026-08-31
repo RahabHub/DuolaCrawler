@@ -257,3 +257,20 @@ test("post detail renders reply threads and identifies the post author", async (
   assert.match(clientSource, /reply_to:/);
   assert.match(clientSource, /replies: PostComment\[\]/);
 });
+
+test("rule editor persists current values and allows clearing fields", async () => {
+  const [page, client] = await Promise.all([
+    readFile(new URL("../src/pages/RulesPage.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/api/client.ts", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(page, /form\.setFieldsValue/);
+  assert.match(page, /destroyOnHidden/);
+  assert.match(page, /queryClient\.refetchQueries/);
+  const updateRuleSource = client.slice(
+    client.indexOf("export function updateRule"),
+    client.indexOf("export function deleteRule"),
+  );
+  assert.match(updateRuleSource, /v !== undefined && v !== null/);
+  assert.doesNotMatch(updateRuleSource, /v !== ""/);
+});

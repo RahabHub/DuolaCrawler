@@ -79,7 +79,7 @@ function EventCard({ event }: { event: EventItem }) {
 }
 
 export default function EventCenterPage() {
-  const [scope, setScope] = useState<"college" | "school">("college");
+  const [scope, setScope] = useState<"college" | "school">("school");
   const [page, setPage] = useState(1);
   const query = useQuery({
     queryKey: ["events", scope, page],
@@ -98,8 +98,8 @@ export default function EventCenterPage() {
           value={scope}
           onChange={(value) => { setScope(value as "college" | "school"); setPage(1); }}
           options={[
-            { label: "信科院重点", value: "college" },
             { label: "全校观察", value: "school" },
+            { label: "信科院重点", value: "college" },
           ]}
         />
       </header>

@@ -21,6 +21,25 @@ router = APIRouter(
 )
 
 
+def _clean_optional_text(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _rule_item(rule: UserMonitorRule) -> dict:
+    return {
+        "id": rule.id,
+        "name": rule.name,
+        "description": rule.description,
+        "keywords": rule.keywords,
+        "semantic_rule": rule.semantic_rule,
+        "severity": rule.severity,
+        "is_enabled": rule.is_enabled,
+    }
+
+
 @router.get("")
 async def list_my_rules(
     current_user: User = Depends(get_current_user),
@@ -99,19 +118,19 @@ async def update_rule(
     if name is not None:
         rule.name = name
     if description is not None:
-        rule.description = description
+        rule.description = _clean_optional_text(description)
     if keywords is not None:
         kw_list = [k.strip() for k in keywords.split(",") if k.strip()]
         rule.keywords = kw_list if kw_list else None
     if semantic_rule is not None:
-        rule.semantic_rule = semantic_rule
+        rule.semantic_rule = _clean_optional_text(semantic_rule)
     if severity is not None:
         rule.severity = severity
     if is_enabled is not None:
         rule.is_enabled = is_enabled
 
     await db.commit()
-    return {"code": 0, "data": {"id": rule_id}}
+    return {"code": 0, "data": _rule_item(rule)}
 
 
 @router.delete("/{rule_id}")
