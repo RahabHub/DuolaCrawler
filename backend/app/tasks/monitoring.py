@@ -5,7 +5,10 @@ Redis 锁防止同一台服务器上的定时触发与人工触发重叠执行�
 Author: Rahab
 """
 
+import logging
+import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -20,8 +23,11 @@ from app.tasks.celery_app import celery_app
 
 MONITORING_LOCK_KEY = "duola:lock:monitoring-cycle"
 MONITORING_LOCK_SECONDS = 30 * 60
+MONITORING_LOCK_RENEW_SECONDS = 60
 MONITORING_FAILURE_KEY = "duola:monitoring:consecutive-failures"
 MONITORING_CIRCUIT_KEY = "duola:monitoring:circuit-open-until"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -107,6 +113,49 @@ def _release_monitoring_lock(redis_client: Redis, owner_token: str) -> None:
     )
 
 
+def _renew_monitoring_lock(redis_client: Redis, owner_token: str) -> bool:
+    """仅为当前持有者延长租期，避免长任务运行时互斥锁失效。"""
+    return bool(redis_client.eval(
+        """
+        if redis.call('get', KEYS[1]) == ARGV[1] then
+            return redis.call('expire', KEYS[1], ARGV[2])
+        end
+        return 0
+        """,
+        1,
+        MONITORING_LOCK_KEY,
+        owner_token,
+        MONITORING_LOCK_SECONDS,
+    ))
+
+
+@contextmanager
+def monitoring_lock_heartbeat(redis_client: Redis, owner_token: str):
+    """后台续租监测锁；主任务退出时立即停止续租线程。"""
+    stopped = threading.Event()
+
+    def renew_until_stopped() -> None:
+        while not stopped.wait(MONITORING_LOCK_RENEW_SECONDS):
+            try:
+                if not _renew_monitoring_lock(redis_client, owner_token):
+                    logger.error("监测任务互斥锁已丢失，停止续租")
+                    return
+            except Exception:
+                logger.exception("监测任务互斥锁续租失败，将在下一周期重试")
+
+    renewer = threading.Thread(
+        target=renew_until_stopped,
+        name="monitoring-lock-heartbeat",
+        daemon=True,
+    )
+    renewer.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        renewer.join(timeout=5)
+
+
 async def _run_cycle() -> dict:
     async with async_session_factory() as db:
         result = await run_monitoring_cycle(db)
@@ -137,9 +186,13 @@ def run_monitoring_cycle_task() -> dict:
         return {"status": "skipped", "reason": "monitoring cycle is active"}
 
     try:
-        result = run_async_task(_run_cycle)
-        record_monitoring_outcome(redis_client, result.get("status", "failed"))
-        return result
+        with monitoring_lock_heartbeat(redis_client, owner_token):
+            result = run_async_task(_run_cycle)
+            record_monitoring_outcome(
+                redis_client,
+                result.get("status", "failed"),
+            )
+            return result
     except Exception:
         record_monitoring_outcome(redis_client, "failed")
         raise

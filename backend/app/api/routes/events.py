@@ -6,7 +6,7 @@ Author: Rahab
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, desc, func, or_, select
+from sqlalchemy import case, desc, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.users import get_current_user, require_admin
@@ -17,6 +17,7 @@ from app.models.event import (
     EventTimelineNode,
     PublicOpinionEvent,
 )
+from app.models.event_alert import EventAlert
 from app.models.post import Post
 from app.models.user import User
 from app.services.event_briefing import build_event_briefing
@@ -57,7 +58,12 @@ async def list_events(
     db: AsyncSession = Depends(get_db),
 ):
     """按活跃度、风险和学院相关度筛选事件。"""
-    filters = []
+    filters = [
+        ~exists().where(
+            EventAlert.event_id == PublicOpinionEvent.id,
+            EventAlert.status == "false_positive",
+        ),
+    ]
     if status:
         filters.append(PublicOpinionEvent.status == status)
     if risk_level:

@@ -7,12 +7,21 @@ import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Card, Typography, Input, Button, Space, List, Tag, message, Popconfirm,
-  Switch,
+  Switch, Modal,
 } from "antd";
 import { PlusOutlined, StopOutlined } from "@ant-design/icons";
 import { fetchMe, updateMe, request } from "../api/client";
 
 const { Title, Text } = Typography;
+
+interface ManagedUser {
+  id: number;
+  nickname: string | null;
+  email: string | null;
+  role: string;
+  is_active: boolean;
+  token_preview: string | null;
+}
 
 type ReportSubscriptionKey =
   | "daily_report_enabled"
@@ -54,11 +63,13 @@ function SettingsPage() {
   });
   const [savingSubscriptions, setSavingSubscriptions] = useState(false);
   const [subscriptionsHydrated, setSubscriptionsHydrated] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [createdToken, setCreatedToken] = useState<string | null>(null);
 
   const { data: me } = useQuery({ queryKey: ["me"], queryFn: fetchMe });
   const { data: users, refetch: refetchUsers } = useQuery({
     queryKey: ["users"],
-    queryFn: () => request<any[]>("/api/v1/users/list"),
+    queryFn: () => request<ManagedUser[]>("/api/v1/users/list"),
     enabled: me?.role === "admin",
   });
 
@@ -95,12 +106,34 @@ function SettingsPage() {
   };
 
   const handleCreateUser = async () => {
-    const data = await request<{ id: number; token: string }>(
-      "/api/v1/users/create?role=user", { method: "POST" }
-    );
-    await navigator.clipboard.writeText(data.token);
-    message.success(`Token 已创建并复制到剪贴板: ${data.token.slice(0, 12)}...`);
-    refetchUsers();
+    setCreatingUser(true);
+    try {
+      const data = await request<{ id: number; token: string }>(
+        "/api/v1/users/create?role=viewer", { method: "POST" },
+      );
+      setCreatedToken(data.token);
+      await refetchUsers();
+      try {
+        await navigator.clipboard.writeText(data.token);
+        message.success("Token 已创建并复制到剪贴板");
+      } catch {
+        message.success("Token 已创建，请在弹窗中手动复制");
+      }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "Token 创建失败");
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleCopyToken = async () => {
+    if (!createdToken) return;
+    try {
+      await navigator.clipboard.writeText(createdToken);
+      message.success("Token 已复制");
+    } catch {
+      message.error("自动复制失败，请选中文本手动复制");
+    }
   };
 
   const handleDeactivate = async (userId: number) => {
@@ -173,11 +206,19 @@ function SettingsPage() {
       {me?.role === "admin" && (
         <Card
           title="用户管理"
-          extra={<Button icon={<PlusOutlined />} onClick={handleCreateUser}>生成 Token</Button>}
+          extra={(
+            <Button
+              icon={<PlusOutlined />}
+              loading={creatingUser}
+              onClick={handleCreateUser}
+            >
+              生成 Token
+            </Button>
+          )}
         >
           <List
             dataSource={users || []}
-            renderItem={(u: any) => (
+            renderItem={(u: ManagedUser) => (
               <List.Item
                 actions={[
                   u.is_active && u.id !== me?.id && (
@@ -197,11 +238,9 @@ function SettingsPage() {
                   }
                   description={
                     <div>
-                      <Text
-                        copyable={{ text: u.token }}
-                        style={{ fontSize: 12, fontFamily: "monospace", wordBreak: "break-all" }}
-                      >
-                        {u.token}
+                      <Text type="secondary">Token 标识：</Text>
+                      <Text style={{ fontSize: 12, fontFamily: "monospace" }}>
+                        {u.token_preview || "未记录"}
                       </Text>
                       {u.email && <><br /><Text type="secondary">{u.email}</Text></>}
                     </div>
@@ -212,6 +251,34 @@ function SettingsPage() {
           />
         </Card>
       )}
+
+      <Modal
+        title="Token 创建成功"
+        open={createdToken !== null}
+        closable={false}
+        maskClosable={false}
+        keyboard={false}
+        footer={[
+          <Button key="copy" type="primary" onClick={handleCopyToken}>
+            复制 Token
+          </Button>,
+          <Button key="close" onClick={() => setCreatedToken(null)}>
+            我已保存
+          </Button>,
+        ]}
+      >
+        <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+          <Text type="warning">
+            Token 只显示这一次，关闭前请妥善保存。
+          </Text>
+          <Input.TextArea
+            value={createdToken || ""}
+            readOnly
+            autoSize={{ minRows: 2, maxRows: 4 }}
+            style={{ fontFamily: "monospace", wordBreak: "break-all" }}
+          />
+        </Space>
+      </Modal>
 
       {/* 审计日志 (仅管理员) */}
       {me?.role === "admin" && <AuditLogPanel />}

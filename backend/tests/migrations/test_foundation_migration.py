@@ -341,3 +341,65 @@ def test_attention_reanalysis_migration_only_resets_recent_active_posts(
     assert rows[0]["ai_analyzed_at"] is None
     assert rows[1]["ai_analyzed_at"] is not None
     assert rows[2]["ai_analyzed_at"] is not None
+
+
+def test_risk_separation_migration_only_resets_normal_information_posts(
+    tmp_path: Path,
+):
+    database_path = tmp_path / "risk-separation.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    engine = create_engine(database_url)
+    now = datetime.now()
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64),
+                role VARCHAR(20)
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE posts (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                createtime DATETIME NOT NULL,
+                commentsum INTEGER,
+                sharenum INTEGER,
+                hot FLOAT,
+                is_deleted BOOLEAN,
+                sentiment_label VARCHAR(20),
+                risk_level VARCHAR(20),
+                risk_categories JSON,
+                ai_analyzed_at DATETIME
+            )
+        """))
+        connection.execute(text("""
+            INSERT INTO posts (
+                id, user_id, name, createtime, commentsum, sharenum, hot,
+                is_deleted, sentiment_label, risk_level, risk_categories,
+                ai_analyzed_at
+            ) VALUES
+                (11, 1, '瑞幸开店', :recent, 1, 0, 100, 0,
+                 'positive', 'high', '["normal"]', :analyzed),
+                (12, 2, '人身安全风险', :recent, 1, 0, 100, 0,
+                 'urgent', 'high', '["safety"]', :analyzed),
+                (13, 3, '很久以前的普通信息', :old, 1, 0, 100, 0,
+                 'neutral', 'high', '["normal"]', :analyzed)
+        """), {
+            "recent": now - timedelta(days=2),
+            "old": now - timedelta(days=60),
+            "analyzed": now - timedelta(days=1),
+        })
+
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT id, ai_analyzed_at FROM posts ORDER BY id"
+        )).mappings().all()
+    assert rows[0]["ai_analyzed_at"] is None
+    assert rows[1]["ai_analyzed_at"] is not None
+    assert rows[2]["ai_analyzed_at"] is not None

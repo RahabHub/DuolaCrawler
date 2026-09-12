@@ -126,26 +126,35 @@ def apply_public_opinion_floor(
     heat = min(1.0, math.log1p(hot) / math.log1p(5000))
     pressure = 0.45 * discussion + 0.35 * propagation + 0.20 * heat
 
-    floor = "none"
+    attention_level = "none"
     if pressure >= 0.78 or (
         has_gender_conflict and comments >= 15 and shares >= 8
     ):
-        floor = "high"
+        attention_level = "high"
     elif pressure >= 0.48 or (
         has_gender_conflict and (comments >= 6 or shares >= 4)
     ):
-        floor = "medium"
+        attention_level = "medium"
     elif pressure >= 0.30:
-        floor = "low"
+        attention_level = "low"
+
+    # 传播关注度和风险程度是两个维度。普通资讯即使互动很高，也只进入
+    # 热度观察；只有明确的群体争议才使用互动信号抬高风险下限。
+    floor = attention_level if has_gender_conflict else "none"
 
     if has_gender_conflict:
         categories.add("gender_conflict")
     if has_gender_conflict and has_collective_context:
         categories.add("collective_conflict")
-    if floor in {"medium", "high"}:
+    if attention_level in {"medium", "high"}:
         categories.add("public_opinion")
 
     current = str(normalized.get("severity") or "none")
+    substantive_categories = categories - {"normal", "public_opinion"}
+    if not substantive_categories and sentiment in {
+        "positive", "neutral", "unknown",
+    }:
+        current = "none"
     if _SEVERITY_ORDER.get(floor, 0) > _SEVERITY_ORDER.get(current, 0):
         normalized["severity"] = floor
         if not normalized.get("summary"):
@@ -357,6 +366,7 @@ async def _get_false_positive_hint(db: AsyncSession) -> str:
     注入 LLM 提示词以避免重复犯错。
     """
     from app.models.alert import Alert
+    from app.models.event_alert import EventAlert
 
     r = await db.execute(
         select(Alert)
@@ -366,13 +376,33 @@ async def _get_false_positive_hint(db: AsyncSession) -> str:
     )
     fp_alerts = r.scalars().all()
 
-    if not fp_alerts:
+    event_result = await db.execute(
+        select(EventAlert)
+        .where(EventAlert.status == "false_positive")
+        .order_by(EventAlert.last_updated_at.desc())
+        .limit(5)
+    )
+    event_false_positives = event_result.scalars().all()
+    if not fp_alerts and not event_false_positives:
         return ""
 
-    hints = ["以下帖子此前被误判为风险，请本次分析时注意避免类似误判:"]
+    hints = ["以下内容此前被人工判定为误报，请避免把相似普通信息再次判为风险:"]
     for a in fp_alerts:
-        post = a.post or await db.get(Post, a.post_id) if a.post_id else None
+        post = (
+            a.post or await db.get(Post, a.post_id)
+            if a.post_id else None
+        )
         if post:
             hints.append(f"- 帖{post.id}: {post.name[:150]} (误判原因: {a.resolution_note or '人工判定为误报'})")
+
+    for alert in event_false_positives:
+        reason = alert.resolution_note or "人工判定为事件误报"
+        for post_id in (alert.evidence_post_ids or [])[:5]:
+            post = await db.get(Post, post_id)
+            if post:
+                hints.append(
+                    f"- 帖{post.id}: {post.name[:150]} "
+                    f"(事件误判原因: {reason})"
+                )
 
     return "\n".join(hints)

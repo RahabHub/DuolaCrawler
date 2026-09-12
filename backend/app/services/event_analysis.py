@@ -9,8 +9,9 @@ Author: Rahab
 import math
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
 import jieba
@@ -31,23 +32,15 @@ _RISK_SCORES = {
     "high": 0.75,
     "critical": 1.0,
 }
+_GENERIC_CATEGORIES = {"", "normal", "public_opinion"}
+_FEATURE_CACHE_SIZE = 1024
+_FEATURE_TEXT_LIMIT = 800
 _ORGANIZATION_ALIASES = {
     "信息科学学院": ("信息科学学院", "信科院", "计算机院"),
     "北京语言大学": ("北京语言大学", "北语"),
     "学校后勤": ("后勤", "后勤处", "后勤服务集团"),
     "学生工作部门": ("学工", "学工部", "学生处"),
 }
-_TOPIC_ANCHORS = {
-    "gender_conflict": (
-        "男女", "女生", "男生", "女性", "男性", "性别", "女权", "男权",
-        "大姑娘", "小绵羊", "厌女", "厌男",
-    ),
-    "military_training": ("军训", "拉歌", "教官", "训练"),
-    "campus_governance": ("教学", "宿舍", "后勤", "管理", "安排", "投诉"),
-}
-_CONFLICT_TERMS = (
-    "对立", "争议", "矛盾", "歧视", "不如", "为什么", "不像样", "冲突",
-)
 
 
 def _normalize_text(value: str) -> str:
@@ -57,7 +50,7 @@ def _normalize_text(value: str) -> str:
     return re.sub(r"[^\u4e00-\u9fff0-9a-z]+", "", text)
 
 
-def _features(value: str) -> set[str]:
+def _build_features(value: str) -> frozenset[str]:
     normalized = _normalize_text(value)
     words = {
         word.strip()
@@ -68,7 +61,19 @@ def _features(value: str) -> set[str]:
         f"#{normalized[index:index + 2]}"
         for index in range(max(0, len(normalized) - 1))
     }
-    return words | bigrams
+    return frozenset(words | bigrams)
+
+
+@lru_cache(maxsize=_FEATURE_CACHE_SIZE)
+def _cached_features(value: str) -> frozenset[str]:
+    return _build_features(value)
+
+
+def _features(value: str) -> frozenset[str]:
+    """缓存有界文本特征，兼顾事件候选评分的 CPU 与内存占用。"""
+    if len(value) > _FEATURE_TEXT_LIMIT:
+        return _build_features(value)
+    return _cached_features(value)
 
 
 def text_similarity(left: str, right: str) -> float:
@@ -82,30 +87,48 @@ def text_similarity(left: str, right: str) -> float:
     )
 
 
-def topic_signals(value: str) -> set[str]:
-    """提取少量稳定议题锚点，补足同一事件不同措辞的文本差异。"""
-    text = value or ""
-    signals = {
-        topic
-        for topic, terms in _TOPIC_ANCHORS.items()
-        if any(term in text for term in terms)
-    }
-    if "gender_conflict" in signals and not any(
-        term in text for term in _CONFLICT_TERMS
-    ):
-        signals.discard("gender_conflict")
-    return signals
-
-
 def event_similarity(left: str, right: str) -> float:
-    """组合文本相似度与议题锚点，识别跨帖延续的校园争议。"""
-    base = text_similarity(left, right)
-    shared = topic_signals(left) & topic_signals(right)
-    if not shared:
-        return base
-    if "gender_conflict" in shared:
-        return max(base, 0.48)
-    return min(1.0, base + 0.18 * len(shared))
+    """计算只依赖当前两段材料的保守文本相似度。"""
+    return text_similarity(left, right)
+
+
+def _profile_similarity(left: str, right: str) -> float:
+    """保留长事件资料中单条强证据的文本信号，并限制比较规模。"""
+    left_segments = [item.strip() for item in left.splitlines() if item.strip()]
+    right_segments = [item.strip() for item in right.splitlines() if item.strip()]
+    if not left_segments or not right_segments:
+        return event_similarity(left, right)
+    return max(
+        event_similarity(left_item, right_item)
+        for left_item in left_segments[:12]
+        for right_item in right_segments[:24]
+    )
+
+
+def event_candidate_score(
+    left: str,
+    right: str,
+    *,
+    left_categories: Iterable[str] = (),
+    right_categories: Iterable[str] = (),
+    left_topics: Iterable[str] = (),
+    right_topics: Iterable[str] = (),
+) -> float:
+    """计算进入语义复核候选集的通用分数，不直接决定事件归并。"""
+    score = _profile_similarity(left, right)
+    left_category_set = set(left_categories) - _GENERIC_CATEGORIES
+    right_category_set = set(right_categories) - _GENERIC_CATEGORIES
+    normalized_left_topics = {
+        _normalize_text(topic) for topic in left_topics if topic
+    }
+    normalized_right_topics = {
+        _normalize_text(topic) for topic in right_topics if topic
+    }
+    if left_category_set & right_category_set or (
+        normalized_left_topics & normalized_right_topics
+    ):
+        score = max(score, 0.18)
+    return min(1.0, score)
 
 
 def _interaction_volume(post: Any) -> float:
@@ -178,11 +201,11 @@ def calculate_event_metrics(
         for post in posts
     )
     has_social_conflict = any(
-        "gender_conflict" in topic_signals(getattr(post, "name", "") or "")
+        "gender_conflict" in (getattr(post, "risk_categories", []) or [])
         for post in posts
     )
-    controversy_floor = interaction_pressure * (
-        0.78 if has_social_conflict else 0.48
+    controversy_floor = (
+        interaction_pressure * 0.78 if has_social_conflict else 0.0
     )
 
     risk_score = max(

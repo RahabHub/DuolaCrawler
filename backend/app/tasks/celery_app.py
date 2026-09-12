@@ -8,6 +8,7 @@ from celery.schedules import crontab
 
 from app.config import settings
 
+_MONITORING_INTERVAL_SECONDS = settings.CRAWL_INTERVAL_MINUTES * 60
 
 celery_app = Celery(
     "duola",
@@ -32,7 +33,10 @@ celery_app.conf.update(
     beat_schedule={
         "monitoring-cycle": {
             "task": "app.tasks.monitoring.run_monitoring_cycle_task",
-            "schedule": settings.CRAWL_INTERVAL_MINUTES * 60,
+            "schedule": _MONITORING_INTERVAL_SECONDS,
+            "options": {
+                "expires": max(1, _MONITORING_INTERVAL_SECONDS - 30),
+            },
         },
         "daily-brief": {
             "task": "app.tasks.reporting.generate_daily_brief_task",

@@ -34,17 +34,24 @@ def _chat(
     model: Optional[str] = None,
     temperature: float = 0.3,
     max_tokens: int = 2048,
+    timeout: float | None = None,
 ) -> str:
     """
     调用 LLM 聊天接口，返回文本响应。
     失败时自动重试一次。
     """
     client = _get_client()
+    request_client = (
+        client.with_options(timeout=timeout, max_retries=0)
+        if timeout is not None
+        else client
+    )
     model = model or settings.LLM_MODEL_SIMPLE
+    attempt_count = 1 if timeout is not None else 2
 
-    for attempt in range(2):
+    for attempt in range(attempt_count):
         try:
-            response = client.chat.completions.create(
+            response = request_client.chat.completions.create(
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
@@ -57,7 +64,7 @@ def _chat(
             return content.strip() if content else ""
         except Exception as e:
             logger.warning(f"LLM 调用失败 (attempt {attempt + 1}): {e}")
-            if attempt == 0:
+            if attempt + 1 < attempt_count:
                 continue
             raise
 
@@ -69,12 +76,19 @@ def chat_json(
     user_message: str,
     model: Optional[str] = None,
     temperature: float = 0.1,
+    timeout: float | None = None,
 ) -> list | dict:
     """
     调用 LLM 并解析 JSON 响应。
     自动去除 Markdown 代码块包裹 (```json ... ```)。
     """
-    raw = _chat(system_prompt, user_message, model=model, temperature=temperature)
+    raw = _chat(
+        system_prompt,
+        user_message,
+        model=model,
+        temperature=temperature,
+        timeout=timeout,
+    )
 
     # 清理 Markdown 代码块
     if raw.startswith("```"):

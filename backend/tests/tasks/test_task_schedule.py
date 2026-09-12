@@ -3,6 +3,7 @@
 Author: Rahab
 """
 
+from contextlib import contextmanager
 from app.tasks.celery_app import celery_app
 from datetime import datetime, timedelta
 
@@ -35,6 +36,8 @@ def test_beat_schedule_contains_monitoring_and_reports():
     )
     assert schedule["weekly-report"]["schedule"].hour == {8}
     assert schedule["monthly-report"]["schedule"].day_of_month == {1}
+    monitoring_expires = schedule["monitoring-cycle"]["options"]["expires"]
+    assert 60 <= monitoring_expires < schedule["monitoring-cycle"]["schedule"]
 
 
 def test_monitoring_lock_refuses_overlapping_run():
@@ -111,3 +114,51 @@ def test_monitoring_task_skips_network_work_while_circuit_is_open(monkeypatch):
     assert result["status"] == "skipped"
     assert result["reason"] == "monitoring circuit is open"
     assert result["retry_at"] == open_until.isoformat()
+
+
+def test_monitoring_task_keeps_lock_alive_until_cycle_finishes(monkeypatch):
+    events = []
+
+    class AvailableRedis:
+        def get(self, key):
+            return None
+
+        def set(self, *args, **kwargs):
+            return True
+
+        def delete(self, *keys):
+            return None
+
+        def eval(self, *args):
+            return 1
+
+    @contextmanager
+    def heartbeat(redis_client, owner_token):
+        events.append("started")
+        try:
+            yield
+        finally:
+            events.append("stopped")
+
+    redis_client = AvailableRedis()
+    monkeypatch.setattr(
+        monitoring.Redis,
+        "from_url",
+        lambda *args, **kwargs: redis_client,
+    )
+    monkeypatch.setattr(
+        monitoring,
+        "monitoring_lock_heartbeat",
+        heartbeat,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        monitoring,
+        "run_async_task",
+        lambda *args, **kwargs: {"status": "success"},
+    )
+
+    result = monitoring.run_monitoring_cycle_task()
+
+    assert result["status"] == "success"
+    assert events == ["started", "stopped"]

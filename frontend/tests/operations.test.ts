@@ -226,6 +226,27 @@ test("settings exposes independent report email subscriptions", async () => {
   assert.match(clientSource, /monthly_report_enabled:\s*boolean/);
 });
 
+test("admin token creation uses a valid role and keeps the one-time token visible", async () => {
+  const source = await readFile(
+    new URL("../src/pages/SettingsPage.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(source, /users\/create\?role=viewer/);
+  assert.doesNotMatch(source, /users\/create\?role=user/);
+  assert.match(source, /createdToken/);
+  assert.match(source, /Token 只显示这一次/);
+  assert.match(source, /token_preview/);
+  assert.doesNotMatch(source, /\bu\.token\b/);
+  assert.match(source, /catch \(error\)/);
+  assert.match(source, /loading=\{creatingUser\}/);
+  assert.match(source, /Token 已创建，请在弹窗中手动复制/);
+  assert.match(source, /Token 创建失败/);
+  assert.match(source, /closable=\{false\}/);
+  assert.match(source, /maskClosable=\{false\}/);
+  assert.match(source, /keyboard=\{false\}/);
+});
+
 test("post browser restores pagination and filters from the URL after returning", async () => {
   const source = await readFile(
     new URL("../src/pages/PostListPage.tsx", import.meta.url),
