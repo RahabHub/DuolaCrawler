@@ -7,7 +7,8 @@ Author: Rahab
 import json
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
+from statistics import median
 from typing import Optional
 
 from sqlalchemy import select, update
@@ -64,6 +65,7 @@ RISK_SYSTEM_PROMPT = """你是北京语言大学校园舆情分析助手。请�
 - confidence: 0.0 到 1.0
 - severity: "critical" / "high" / "medium" / "low" / "none"
 - summary: 风险简述，20字以内，无风险则留空字符串
+- college_relevant: 布尔值。只有帖子实际涉及信息科学学院及其教学、学生或管理事务才为 true；普通教务话题、泛技术讨论及仅卖相关教材不能据此归属学院
 
 紧急程度判断标准:
 - critical: 涉及人身安全、自伤、正在进行的违法犯罪、严重事故
@@ -106,6 +108,7 @@ def apply_public_opinion_floor(
     risk: dict,
     *,
     sentiment: str = "unknown",
+    baseline: list[dict] | None = None,
 ) -> dict:
     """用可解释的互动和议题信号补足模型容易遗漏的校园舆情。"""
     normalized = dict(risk or {})
@@ -113,7 +116,13 @@ def apply_public_opinion_floor(
         str(item) for item in normalized.get("categories", []) if item
     }
     text = str(getattr(post, "name", "") or "")
-    has_gender_conflict = any(term in text for term in _GENDER_TERMS)
+    # 身份词只表示讨论对象；必须同时有争议语境，或已有语义分类证据。
+    has_gender_conflict = "gender_conflict" in categories or (
+        any(term in text for term in _GENDER_TERMS)
+        and any(term in text for term in (
+            "歧视", "对立", "不如", "厌女", "厌男", "刻板印象", "性别矛盾",
+        ))
+    )
     has_collective_context = any(
         term in text for term in _COLLECTIVE_CONTEXT_TERMS
     )
@@ -125,6 +134,17 @@ def apply_public_opinion_floor(
     propagation = min(1.0, shares / 12.0)
     heat = min(1.0, math.log1p(hot) / math.log1p(5000))
     pressure = 0.45 * discussion + 0.35 * propagation + 0.20 * heat
+    if baseline and len(baseline) >= 20:
+        # 对数变换降低极端热帖影响，MAD 估计校园日常互动的稳健尺度。
+        # 相对异常仅补充传播信号，不能单独证明冲突或安全风险。
+        anomalies = []
+        for field in ("commentsum", "sharenum"):
+            samples = [math.log1p(_metric(row.get(field))) for row in baseline]
+            center = median(samples)
+            scale = max(1.4826 * median(abs(value - center) for value in samples), 0.5)
+            deviation = (math.log1p(_metric(getattr(post, field, 0))) - center) / scale
+            anomalies.append(min(1.0, max(0.0, deviation / 6)))
+        pressure = max(pressure, 0.65 * anomalies[0] + 0.35 * anomalies[1])
 
     attention_level = "none"
     if pressure >= 0.78 or (
@@ -140,7 +160,10 @@ def apply_public_opinion_floor(
 
     # 传播关注度和风险程度是两个维度。普通资讯即使互动很高，也只进入
     # 热度观察；只有明确的群体争议才使用互动信号抬高风险下限。
-    floor = attention_level if has_gender_conflict else "none"
+    has_conflict = has_gender_conflict or bool(categories & {
+        "collective_conflict", "campus_governance", "school_complaint", "reputation",
+    })
+    floor = attention_level if has_conflict else "none"
 
     if has_gender_conflict:
         categories.add("gender_conflict")
@@ -188,7 +211,8 @@ async def analyze_unprocessed_posts(
     # 查找 ai_analyzed_at 为 NULL 的帖子
     stmt = (
         select(Post)
-        .where(Post.ai_analyzed_at.is_(None))
+        .where(Post.ai_analyzed_at.is_(None), Post.is_deleted == False)
+        .order_by(Post.last_updated_at.desc(), Post.id.desc())
         .limit(batch_size)
     )
     result = await db.execute(stmt)
@@ -201,6 +225,12 @@ async def analyze_unprocessed_posts(
 
     # 读取最近被标记为误报的帖子作为负样本
     fp_hint = await _get_false_positive_hint(db)
+    baseline_rows = await db.execute(
+        select(Post.commentsum, Post.sharenum)
+        .where(Post.is_deleted == False, Post.createtime >= datetime.now() - timedelta(days=14))
+        .order_by(Post.createtime.desc()).limit(300)
+    )
+    baseline = [dict(row._mapping) for row in baseline_rows]
 
     # 准备批量请求数据
     items = [
@@ -229,7 +259,8 @@ async def analyze_unprocessed_posts(
             SENTIMENT_SYSTEM_PROMPT, items, "帖子情感分析"
         )
         for item in (sentiment_raw or []):
-            sentiment_results[item.get("post_id")] = item
+            if _valid_analysis(item, "sentiment"):
+                sentiment_results[item["post_id"]] = item
     except Exception as e:
         logger.error(f"情感分析失败: {e}")
 
@@ -238,23 +269,32 @@ async def analyze_unprocessed_posts(
             RISK_SYSTEM_PROMPT.format(fp_hint=fp_hint), items, "风险分类"
         )
         for item in (risk_raw or []):
-            risk_results[item.get("post_id")] = item
+            if _valid_analysis(item, "risk"):
+                risk_results[item["post_id"]] = item
     except Exception as e:
         logger.error(f"风险分类失败: {e}")
 
     # 写入数据库
     analyzed_count = 0
     for post in posts:
+        if post.id not in sentiment_results or post.id not in risk_results:
+            # 缺失或无效的模型结果保留待处理状态，不覆盖上次有效判断。
+            continue
         sentiment = sentiment_results.get(post.id, {})
         risk = apply_public_opinion_floor(
             post,
             risk_results.get(post.id, {}),
             sentiment=sentiment.get("sentiment", "unknown"),
+            baseline=baseline,
         )
 
         post.sentiment_label = sentiment.get("sentiment", "unknown")
         post.sentiment_score = sentiment.get("confidence")
         post.risk_level = risk.get("severity", "none")
+        post.risk_confidence = risk_results[post.id]["confidence"]
+        if type(risk.get("college_relevant")) is bool:
+            post.is_xinke_relevant = risk["college_relevant"]
+            post.xinke_match_method = "llm"
         post.risk_categories = risk.get("categories", ["normal"])
         post.risk_summary = risk.get("summary", "")
         post.ai_analyzed_at = datetime.now()
@@ -264,6 +304,26 @@ async def analyze_unprocessed_posts(
     logger.info(f"AI 分析完成: {analyzed_count} 条")
 
     return analyzed_count
+
+
+def _valid_analysis(item, kind: str) -> bool:
+    """只接受与帖子关联、类型完整且置信度有限的模型结果。"""
+    if not isinstance(item, dict) or type(item.get("post_id")) is not int:
+        return False
+    confidence = item.get("confidence")
+    if type(confidence) not in (int, float) or not math.isfinite(confidence):
+        return False
+    if not 0 <= confidence <= 1:
+        return False
+    if kind == "sentiment":
+        return item.get("sentiment") in {"positive", "negative", "neutral", "urgent"}
+    categories = item.get("categories")
+    return (
+        item.get("severity") in _SEVERITY_ORDER
+        and isinstance(categories, list)
+        and bool(categories)
+        and all(isinstance(value, str) and value for value in categories)
+    )
 
 
 async def _analyze_batch(
@@ -341,6 +401,11 @@ async def analyze_single_post(db: AsyncSession, post_id: int) -> bool:
         "单帖风险",
     )
 
+    sentiment_result = [s for s in sentiment_result if _valid_analysis(s, "sentiment") and s["post_id"] == post.id]
+    risk_result = [r for r in risk_result if _valid_analysis(r, "risk") and r["post_id"] == post.id]
+    if not sentiment_result or not risk_result:
+        return False
+
     if sentiment_result:
         s = sentiment_result[0]
         post.sentiment_label = s.get("sentiment", "unknown")
@@ -352,6 +417,10 @@ async def analyze_single_post(db: AsyncSession, post_id: int) -> bool:
         sentiment=post.sentiment_label or "unknown",
     )
     post.risk_level = r.get("severity", "none")
+    post.risk_confidence = risk_result[0]["confidence"]
+    if type(r.get("college_relevant")) is bool:
+        post.is_xinke_relevant = r["college_relevant"]
+        post.xinke_match_method = "llm"
     post.risk_categories = r.get("categories", ["normal"])
     post.risk_summary = r.get("summary", "")
 

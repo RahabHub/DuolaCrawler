@@ -7,6 +7,7 @@ Author: Rahab
 import asyncio
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta
 from typing import Optional
@@ -58,6 +59,7 @@ async def evaluate_post_risk(
             recent = await db.execute(
                 select(func.count(Alert.id)).where(
                     Alert.rule_id == rule.id,
+                    Alert.post_id == post.id,
                     Alert.triggered_at >= datetime.now() - timedelta(minutes=rule.cooldown_minutes),
                 )
             )
@@ -134,6 +136,13 @@ def _evaluate_llm_rule(
     config = rule.config or {}
     target_categories = config.get("categories", [])
     min_confidence = config.get("min_confidence", 0.7)
+    confidence = post.risk_confidence
+    if confidence is None or not math.isfinite(confidence) or confidence < min_confidence:
+        return None
+    # 类别描述议题，不能把低等级心理困扰或咨询自动升级为严重告警。
+    ranks = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    if ranks.get(post.risk_level, 0) < ranks.get(rule.severity, 0):
+        return None
 
     risk_categories = post.risk_categories or []
     if not risk_categories or "normal" in risk_categories:
@@ -149,7 +158,7 @@ def _evaluate_llm_rule(
         title=f"[LLM风险告警] 类别: {', '.join(matched)}",
         description=f"LLM 判定风险类别: {', '.join(matched)}。\n"
                     f"风险摘要: {post.risk_summary}\n"
-                    f"置信度: {post.sentiment_score}",
+                    f"风险置信度: {confidence}",
         severity=rule.severity,
         status="new",
         triggered_at=datetime.now(),
@@ -298,9 +307,17 @@ async def _judge_semantic_rule(rule, post: Post, matched_keywords: list[str]) ->
         )
         if not isinstance(result, dict):
             raise ValueError("语义规则返回格式错误")
+        confidence = result.get("confidence")
+        if (
+            type(result.get("matches")) is not bool
+            or type(confidence) not in (int, float)
+            or not math.isfinite(confidence)
+            or not 0 <= confidence <= 1
+        ):
+            raise ValueError("语义规则返回类型或置信度无效")
         return {
-            "matches": bool(result.get("matches")),
-            "confidence": max(0.0, min(1.0, float(result.get("confidence", 0)))),
+            "matches": result["matches"],
+            "confidence": confidence,
             "reason": str(result.get("reason") or "未提供依据")[:100],
         }
     except Exception as exc:
@@ -326,6 +343,14 @@ async def _evaluate_user_rules(db: AsyncSession, post: Post) -> list[Alert]:
     content = post.name or ""
 
     for rule in user_rules:
+        from app.models.monitor import RuleMatchRecord
+
+        # 已确认的规则匹配不重复消耗模型请求预算。
+        if await db.scalar(select(RuleMatchRecord.id).where(
+            RuleMatchRecord.rule_id == rule.id,
+            RuleMatchRecord.post_id == post.id,
+        )) is not None:
+            continue
         match_keywords = []
 
         if rule.keywords:

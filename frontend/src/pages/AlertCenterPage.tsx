@@ -81,7 +81,7 @@ export default function AlertCenterPage() {
       </header>
 
       <div className="operations-strip" aria-label="当前工作量">
-        <Statistic title="需要人工查看" value={query.data?.total || 0} prefix={<ClockCircleOutlined />} />
+        <Statistic title={view === "all" ? "全部告警记录" : "需要人工查看"} value={query.data?.total || 0} prefix={<ClockCircleOutlined />} />
         <Statistic title="需要立即决策" value={criticalCount} prefix={<RadarChartOutlined />} />
         <Statistic title="普通变化" value="自动处理" prefix={<SafetyCertificateOutlined />} />
         <Statistic title="巡检方式" value="每分钟刷新" prefix={<CheckCircleOutlined />} />

@@ -53,13 +53,12 @@ async def _run_downstream(
 
     # 生命周期巡检不依赖新增帖子，避免安静事件长期占用人工队列。
     await auto_resolve_stale_event_alerts(db)
-    analyzed = 0
-    if crawl_result.get("posts_new", 0) or crawl_result.get("posts_updated", 0):
-        from app.services.sentiment import analyze_unprocessed_posts
-        from app.services.events import refresh_events
+    from app.services.sentiment import analyze_unprocessed_posts
+    from app.services.events import refresh_events
 
-        analyzed = await analyze_unprocessed_posts(db, batch_size=20)
-        await refresh_events(db)
+    # 消化历史分析积压及评论带来的变化，不依赖首页是否恰好有新帖。
+    analyzed = await analyze_unprocessed_posts(db, batch_size=20)
+    await refresh_events(db)
 
     from app.services.alert_engine import evaluate_post_risk, send_alert_emails
     from app.services.event_notifications import send_event_alert_emails

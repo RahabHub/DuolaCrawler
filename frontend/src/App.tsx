@@ -7,12 +7,12 @@ import { lazy, useState, useEffect, Suspense } from "react";
 import { BrowserRouter, Routes, Route, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography,
+  ConfigProvider, Layout, Menu, Button, Grid, Dropdown, Space, Typography, Tabs, Drawer,
 } from "antd";
 import {
   DashboardOutlined, UnorderedListOutlined, RobotOutlined,
   AlertOutlined, MenuFoldOutlined, MenuUnfoldOutlined, LogoutOutlined,
-  UserOutlined, SettingOutlined, FileTextOutlined, SearchOutlined, BellOutlined,
+  UserOutlined, SettingOutlined, FileTextOutlined,
   NodeIndexOutlined,
 } from "@ant-design/icons";
 import zhCN from "antd/locale/zh_CN";
@@ -46,6 +46,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
 
 function AppLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const screens = useBreakpoint();
   const location = useLocation();
   const navigate = useNavigate();
@@ -65,16 +66,22 @@ function AppLayout() {
   const menuItems = [
     { key: "/", icon: <DashboardOutlined />, label: <NavLink to="/">态势总览</NavLink> },
     { key: "/events", icon: <NodeIndexOutlined />, label: <NavLink to="/events">事件中心</NavLink> },
-    { key: "/posts", icon: <UnorderedListOutlined />, label: <NavLink to="/posts">帖子浏览</NavLink> },
-    { key: "/search", icon: <SearchOutlined />, label: <NavLink to="/search">高级搜索</NavLink> },
+    { key: "/posts", icon: <UnorderedListOutlined />, label: <NavLink to="/posts">内容与检索</NavLink> },
     { key: "/agent", icon: <RobotOutlined />, label: <NavLink to="/agent">AI 助手</NavLink> },
-    { key: "/alerts", icon: <AlertOutlined />, label: <NavLink to="/alerts">告警中心</NavLink> },
-    { key: "/rules", icon: <BellOutlined />, label: <NavLink to="/rules">监控规则</NavLink> },
+    { key: "/alerts", icon: <AlertOutlined />, label: <NavLink to="/alerts">预警与监测</NavLink> },
     { key: "/reports", icon: <FileTextOutlined />, label: <NavLink to="/reports">报告</NavLink> },
     { key: "/settings", icon: <SettingOutlined />, label: <NavLink to="/settings">设置</NavLink> },
   ];
 
-  const selectedKey = "/" + location.pathname.split("/")[1];
+  const routeKey = "/" + location.pathname.split("/")[1];
+  const selectedKey = routeKey === "/search" ? "/posts" : routeKey === "/rules" ? "/alerts" : routeKey;
+  const workspaceTabs = selectedKey === "/posts" ? [
+    { key: "/posts", label: "帖子浏览" },
+    { key: "/search", label: "高级检索" },
+  ] : selectedKey === "/alerts" ? [
+    { key: "/alerts", label: "事件预警" },
+    { key: "/rules", label: "我的监测规则" },
+  ] : [];
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
@@ -139,8 +146,8 @@ function AppLayout() {
             alignItems: "center", padding: "0 12px", justifyContent: "space-between",
           }}>
             <Space>
-              <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-                onClick={() => setCollapsed(!collapsed)}
+              <Button type="text" icon={<MenuUnfoldOutlined />} aria-label="打开导航"
+                onClick={() => setMobileMenuOpen(true)}
                 style={{ color: "#fff" }} />
               <span style={{ color: "#fff", fontWeight: 600, fontSize: 15 }}>信科舆情研判台</span>
             </Space>
@@ -195,16 +202,14 @@ function AppLayout() {
         )}
 
         {/* 移动端弹出菜单 */}
-        {isMobile && collapsed && (
-          <div style={{ position: "fixed", top: 48, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.4)", zIndex: 100 }}
-            onClick={() => setCollapsed(false)}>
-            <div style={{ background: "var(--color-sidebar-bg)", width: 220, height: "100%", paddingTop: 8 }}
-              onClick={e => e.stopPropagation()}>
+        {isMobile && (
+          <Drawer title="舆情研判台" placement="left" open={mobileMenuOpen}
+            onClose={() => setMobileMenuOpen(false)}
+            styles={{ body: { padding: 0, background: "var(--color-sidebar-bg)" } }}>
               <Menu mode="inline" selectedKeys={[selectedKey]} items={menuItems}
                 style={{ background: "transparent", borderRight: 0 }}
-                theme="dark" onClick={() => setCollapsed(false)} />
-            </div>
-          </div>
+                theme="dark" onClick={() => setMobileMenuOpen(false)} />
+          </Drawer>
         )}
 
         <Content style={{
@@ -214,6 +219,10 @@ function AppLayout() {
           margin: "0 auto",
           width: "100%",
         }}>
+          {workspaceTabs.length > 0 && (
+            <Tabs activeKey={routeKey === "/search" || routeKey === "/rules" ? routeKey : selectedKey}
+              items={workspaceTabs} onChange={(key) => navigate(key)} />
+          )}
           <Suspense fallback={<PageLoading />}>
             <Routes>
               <Route path="/login" element={<LoginPage />} />

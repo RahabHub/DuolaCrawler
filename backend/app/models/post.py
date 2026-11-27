@@ -112,6 +112,7 @@ class Post(Base):
         comment="情感标签: positive/negative/neutral/urgent/unknown"
     )
     sentiment_score = Column(Float, nullable=True, comment="置信度 0.0-1.0")
+    risk_confidence = Column(Float, nullable=True, comment="风险分类置信度，与情感置信度独立")
     risk_level = Column(
         String(20), default="none",
         comment="风险等级: critical/high/medium/low/none"

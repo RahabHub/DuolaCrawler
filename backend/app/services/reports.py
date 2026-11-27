@@ -16,7 +16,7 @@ from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml.ns import qn
-from sqlalchemy import select, func, desc
+from sqlalchemy import select, func, desc, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -558,6 +558,8 @@ def _build_report_markdown(
     lines.extend([
         "",
         "## 数据说明",
+        f"本期帖子 {stats.get('total_posts', 0)} 条；已完成分析 {stats.get('analyzed_posts', 0)} 条，待分析 {stats.get('pending_posts', 0)} 条。",
+        "未分析内容不等于无风险；事件指标反映生成时的最新状态，不能据此还原过去时点的全部判断。",
         "本报告由本地事件、指标快照和原帖证据自动生成，不替代人工事实认定。",
     ])
     return "\n".join(lines)
@@ -578,6 +580,11 @@ async def _aggregate_stats(
         )
     )
     stats["total_posts"] = r.scalar() or 0
+    stats["analyzed_posts"] = await db.scalar(select(func.count(Post.id)).where(
+        Post.createtime.between(period_start, period_end),
+        Post.ai_analyzed_at.isnot(None),
+    )) or 0
+    stats["pending_posts"] = stats["total_posts"] - stats["analyzed_posts"]
 
     # 信科院相关
     r = await db.execute(
@@ -663,7 +670,10 @@ async def _aggregate_stats(
 
     # 热帖
     hot_rows = await db.execute(
-        select(Post).order_by(desc(Post.hot)).limit(20)
+        select(Post).where(
+            Post.createtime.between(period_start, period_end),
+            Post.is_deleted == False,
+        ).order_by(desc(Post.hot)).limit(20)
     )
     stats["hot_post_details"] = [
         {
@@ -702,6 +712,13 @@ async def _aggregate_stats(
             PublicOpinionEvent.last_activity_at >= period_start,
         )
         .order_by(
+            desc(case(
+                (PublicOpinionEvent.risk_level == "critical", 4),
+                (PublicOpinionEvent.risk_level == "high", 3),
+                (PublicOpinionEvent.risk_level == "medium", 2),
+                (PublicOpinionEvent.risk_level == "low", 1),
+                else_=0,
+            )),
             desc(PublicOpinionEvent.college_relevance),
             desc(PublicOpinionEvent.burst_score),
             desc(PublicOpinionEvent.last_activity_at),

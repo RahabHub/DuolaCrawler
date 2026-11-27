@@ -8,6 +8,7 @@
 Author: Rahab
 """
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -26,6 +27,14 @@ from app.utils.decrypt import decrypt_post_name
 from app.utils.keywords import ALL_XINKE_KEYWORDS, STRONG_XINKE_KEYWORDS, AMBIGUOUS_KEYWORDS
 
 logger = logging.getLogger(__name__)
+
+
+def _response_items(payload, field: str) -> list:
+    """区分真正的空列表与上游错误/协议变更，避免假报采集成功。"""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get(field), list):
+        raise ValueError(f"上游响应缺少有效的 {field} 列表")
+    return data[field]
 
 # ============================================================
 # API 端点
@@ -60,19 +69,19 @@ def _check_xinke_relevance(text: str) -> tuple[bool, list[str]]:
     检查文本是否与信息科学学院相关。
     两层匹配:
     1. 强匹配 — 命中学院名/专业名/CS特有课程 → 直接标记信科院
-    2. 弱匹配 — 命中至少两个教务/排课/活动等泛关键词 → 标记信科院
+    2. 泛教务词仅解释上下文，不能独立证明学院归属
     返回 (是否相关, 命中的关键词列表)。
     """
     text_lower = text.lower()
-    matched_strong = [kw for kw in STRONG_XINKE_KEYWORDS if kw.lower() in text_lower]
+    matched_strong = [
+        kw for kw in STRONG_XINKE_KEYWORDS
+        if (re.search(r"(?<![a-z])" + re.escape(kw.lower()) + r"(?![a-z])", text_lower)
+            if kw.isascii() else kw.lower() in text_lower)
+    ]
     matched_ambiguous = [kw for kw in AMBIGUOUS_KEYWORDS if kw.lower() in text_lower]
 
     if matched_strong:
         return True, matched_strong + matched_ambiguous
-
-    # 仅弱匹配: 需要至少 2 个泛关键词同时命中
-    if len(matched_ambiguous) >= 2:
-        return True, matched_ambiguous
 
     return False, []
 
@@ -158,7 +167,7 @@ async def crawl_posts(
 
     # 获取首页 freshkey
     fk_url = f"{BASE_WM}/user/getHomeFreshkey"
-    fk_resp = requests.get(fk_url, headers=HEADERS, params={
+    fk_resp = await asyncio.to_thread(requests.get, fk_url, headers=HEADERS, params={
         "toId": 0, "scId": settings.SCHOOL_ID,
         "pageSize": page_size, "lastindex": -1, "keyword": "",
     }, timeout=30)
@@ -168,7 +177,7 @@ async def crawl_posts(
     for page in range(max_pages):
         # 拉帖子列表
         posts_url = f"{BASE_CDN}/index.php/api/Wxpostv2/getPostsCdnpw"
-        resp = requests.get(posts_url, headers=HEADERS, params={
+        resp = await asyncio.to_thread(requests.get, posts_url, headers=HEADERS, params={
             "toId": 0, "scId": settings.SCHOOL_ID,
             "pageSize": page_size, "lastindex": lastindex,
             "keyword": "", "freshKey": fresh_key,
@@ -176,7 +185,7 @@ async def crawl_posts(
         resp.raise_for_status()
         data = resp.json()
 
-        posts = data.get("data", {}).get("posts", [])
+        posts = _response_items(data, "posts")
         if not posts:
             break
 
@@ -333,11 +342,11 @@ async def crawl_posts(
 async def crawl_hot_ranking(db: AsyncSession) -> int:
     """抓取实时热榜 Top10 并保存快照。"""
     url = f"{BASE_CDN}/index.php/api/wxPostv2/getTop10v3"
-    resp = requests.get(url, headers=HEADERS, params={"scid": settings.SCHOOL_ID}, timeout=30)
+    resp = await asyncio.to_thread(requests.get, url, headers=HEADERS, params={"scid": settings.SCHOOL_ID}, timeout=30)
     resp.raise_for_status()
     data = resp.json()
 
-    top10 = data.get("data", {}).get("top10", [])
+    top10 = _response_items(data, "top10")
     now = datetime.now()
     count = 0
 
@@ -361,13 +370,13 @@ async def crawl_hot_ranking(db: AsyncSession) -> int:
 async def crawl_topics(db: AsyncSession) -> int:
     """同步话题列表到数据库。"""
     url = f"{BASE_CDN}/index.php/api/Wxpostv2/getAllv2Topic"
-    resp = requests.get(url, headers=HEADERS, params={
+    resp = await asyncio.to_thread(requests.get, url, headers=HEADERS, params={
         "schoolid": settings.SCHOOL_ID, "t": int(datetime.now().timestamp()),
     }, timeout=30)
     resp.raise_for_status()
     data = resp.json()
 
-    topics = data.get("data", {}).get("topics", [])
+    topics = _response_items(data, "topics")
     count = 0
 
     for t in topics:
@@ -445,7 +454,7 @@ async def sync_post_comments(
 
     for _ in range(max_pages):
         url = f"{BASE_ALI}/api/Wxpostv2/getCommentByPagev2"
-        resp = requests.get(url, headers=HEADERS, params={
+        resp = await asyncio.to_thread(requests.get, url, headers=HEADERS, params={
             "startid": start_id,
             "pId": post_id,
             "orderType": 0,
@@ -453,7 +462,7 @@ async def sync_post_comments(
         resp.raise_for_status()
         data = resp.json()
 
-        comments = data.get("data", {}).get("comments", [])
+        comments = _response_items(data, "comments")
         pages_fetched += 1
         if not comments:
             structure_complete = structure_backfill
@@ -558,6 +567,8 @@ async def sync_post_comments(
         expected_count is not None and local_count < expected_count
     )
     if post is not None:
+        if new_count > 0 and not structure_backfill:
+            post.ai_analyzed_at = None
         post.remote_comment_count = expected_count
         post.comments_last_checked_at = now
         # 本地永久存档可能包含上游后来删除的评论，数量不少于上游即完成对账。
@@ -712,6 +723,7 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         result["topics"] = await crawl_topics(db)
     except Exception as e:
         logger.error(f"话题同步失败: {e}")
+        result["error"] = "话题同步失败"
         await db.rollback()
 
     # 第二步: 爬帖子
@@ -731,6 +743,7 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         result["hot_snapshots"] = await crawl_hot_ranking(db)
     except Exception as e:
         logger.error(f"热榜爬取失败: {e}")
+        result["error"] = (result["error"] or "") + "；热榜爬取失败"
         await db.rollback()
 
     # 第四步: 先用小部分评论请求预算自动续扫历史关系。
@@ -744,6 +757,7 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         result["comment_structure_pages"] = structure_pages
     except Exception as e:
         logger.error(f"历史评论关系补齐失败: {e}")
+        result["error"] = (result["error"] or "") + "；历史评论关系补齐失败"
         await db.rollback()
         # 异常前可能已发完预留请求，按上限扣减以维持全局预算。
         structure_pages = structure_request_budget
@@ -759,6 +773,7 @@ async def run_crawl_cycle(db: AsyncSession) -> dict:
         result["comments_new"] = comments_new
     except Exception as e:
         logger.error(f"历史评论回访失败: {e}")
+        result["error"] = (result["error"] or "") + "；历史评论回访失败"
         await db.rollback()
 
     await db.commit()
